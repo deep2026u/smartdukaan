@@ -1,0 +1,737 @@
+import { useEffect, useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
+import { motion } from 'framer-motion';
+import {
+  IndianRupee,
+  Receipt,
+  TrendingUp,
+  AlertTriangle,
+  Download,
+  BookOpen,
+  ArrowRight,
+  Wallet,
+  ShoppingCart,
+  PackagePlus,
+  Layers,
+  Award,
+  Monitor,
+  Clock,
+} from 'lucide-react';
+import { db, pullLatestFromCloud } from '../services/db';
+import { PRODUCT_CATEGORIES } from '../utils/demoData';
+import { formatDateTime, formatINR } from '../utils/formatters';
+
+export default function DashboardPage() {
+  const [bills, setBills] = useState([]);
+  const [products, setProducts] = useState([]);
+  const [customers, setCustomers] = useState([]);
+  const [udhaarTxns, setUdhaarTxns] = useState([]);
+  const [selectedCounter, setSelectedCounter] = useState('all');
+
+  useEffect(() => {
+    async function loadDashboard() {
+      if (navigator.onLine && localStorage.getItem('sd_token')) {
+        await pullLatestFromCloud().catch(() => {});
+      }
+      const [b, p, c, u] = await Promise.all([
+        db.bills.toArray(),
+        db.products.toArray(),
+        db.customers.toArray(),
+        db.udhaarTransactions.toArray(),
+      ]);
+      setBills(b);
+      setProducts(p);
+      setCustomers(c);
+      setUdhaarTxns(u);
+    }
+    loadDashboard();
+  }, []);
+
+  const counterList = useMemo(() => {
+    const set = new Set(['OWNER', 'C1', 'C2']);
+    for (const b of bills) {
+      const code = b.counterCode || b.invoiceNumber?.split('-')[1] || 'C1';
+      set.add(code);
+    }
+    return Array.from(set);
+  }, [bills]);
+
+  const counterBreakdown = useMemo(() => {
+    const map = new Map();
+    for (const code of counterList) {
+      map.set(code, { code, bills: 0, sales: 0, cash: 0, upi: 0 });
+    }
+    for (const b of bills) {
+      if (b.status === 'returned' || b.status === 'cancelled') continue;
+      const code = b.counterCode || b.invoiceNumber?.split('-')[1] || 'C1';
+      const prev = map.get(code) || { code, bills: 0, sales: 0, cash: 0, upi: 0 };
+      prev.bills += 1;
+      prev.sales += Number(b.grandTotal || 0);
+      prev.cash += Number(b.payment?.cashAmount || 0);
+      prev.upi += Number(b.payment?.upiAmount || 0);
+      map.set(code, prev);
+    }
+    return Array.from(map.values());
+  }, [bills, counterList]);
+
+  const analytics = useMemo(() => {
+    const activeBills = bills.filter((b) => {
+      if (b.status === 'returned' || b.status === 'cancelled') return false;
+      if (selectedCounter === 'all') return true;
+      const code = b.counterCode || b.invoiceNumber?.split('-')[1] || 'C1';
+      return code === selectedCounter;
+    });
+
+    const todayStr = new Date().toISOString().slice(0, 10);
+    const todayBills = activeBills.filter((b) => b.createdAt?.slice(0, 10) === todayStr);
+
+    const todaySales = todayBills.reduce((s, b) => s + (b.grandTotal || 0), 0);
+    const totalSales = activeBills.reduce((s, b) => s + (b.grandTotal || 0), 0);
+    const totalGst = activeBills.reduce((s, b) => s + (b.gstTotal || 0), 0);
+
+    const udhaarCashCollected =
+      selectedCounter === 'all'
+        ? udhaarTxns
+            .filter((t) => t.type === 'payment' && t.mode === 'cash')
+            .reduce((s, t) => s + Number(t.amount || 0), 0)
+        : 0;
+    const udhaarUpiCollected =
+      selectedCounter === 'all'
+        ? udhaarTxns
+            .filter((t) => t.type === 'payment' && t.mode === 'upi')
+            .reduce((s, t) => s + Number(t.amount || 0), 0)
+        : 0;
+
+    const cashTotal =
+      activeBills.reduce((s, b) => s + (b.payment?.cashAmount || 0), 0) + udhaarCashCollected;
+    const upiTotal =
+      activeBills.reduce((s, b) => s + (b.payment?.upiAmount || 0), 0) + udhaarUpiCollected;
+    const cardTotal = activeBills.reduce((s, b) => s + (b.payment?.cardAmount || 0), 0);
+    const udhaarBillTotal = activeBills.reduce((s, b) => s + (b.payment?.udhaarAmount || 0), 0);
+    const totalUdhaarDue = customers.reduce(
+      (s, c) => s + Math.max(0, Number(c.udhaarBalance || 0)),
+      0
+    );
+
+    const productMap = new Map(products.map((p) => [p.id, p]));
+    let estProfit = 0;
+    const itemStats = new Map();
+    const catRevenue = new Map();
+
+    for (const bill of activeBills) {
+      for (const item of bill.items || []) {
+        const prod = productMap.get(item.productId);
+        const unitCost = prod ? Number(prod.purchasePrice || 0) : item.sellingPrice * 0.82;
+        const qtyEquivalent = item.isLoose ? (item.weightGrams || 0) / 1000 : item.qty || 0;
+        estProfit += (item.lineTotal || 0) - unitCost * qtyEquivalent;
+
+        const prev = itemStats.get(item.name) || { name: item.name, revenue: 0, count: 0 };
+        prev.revenue += item.lineTotal || 0;
+        prev.count += item.isLoose ? 1 : item.qty || 1;
+        itemStats.set(item.name, prev);
+
+        const catId = prod?.category || 'staples';
+        catRevenue.set(catId, (catRevenue.get(catId) || 0) + (item.lineTotal || 0));
+      }
+    }
+
+    const topProducts = Array.from(itemStats.values())
+      .sort((a, b) => b.revenue - a.revenue)
+      .slice(0, 5);
+
+    const categorySales = PRODUCT_CATEGORIES.filter((c) => c.id !== 'all')
+      .map((c) => ({
+        id: c.id,
+        label: c.labelEn,
+        revenue: Math.round(catRevenue.get(c.id) || 0),
+      }))
+      .sort((a, b) => b.revenue - a.revenue);
+    const maxCatRev = Math.max(1, ...categorySales.map((c) => c.revenue));
+
+    const lowStock = products.filter(
+      (p) => Number(p.stock) <= Number(p.lowStockThreshold || 10)
+    );
+
+    const days = [];
+    for (let i = 6; i >= 0; i--) {
+      const d = new Date();
+      d.setDate(d.getDate() - i);
+      const iso = d.toISOString().slice(0, 10);
+      const daySales = activeBills
+        .filter((b) => b.createdAt?.slice(0, 10) === iso)
+        .reduce((s, b) => s + (b.grandTotal || 0), 0);
+      days.push({
+        label: d.toLocaleDateString('en-IN', { weekday: 'short' }),
+        sales: Math.round(daySales),
+      });
+    }
+    const maxDaySales = Math.max(1, ...days.map((d) => d.sales));
+    const weekTotal = days.reduce((s, d) => s + d.sales, 0);
+    const payDenominator = Math.max(1, cashTotal + upiTotal + cardTotal + udhaarBillTotal);
+
+    const recentBills = [...activeBills]
+      .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))
+      .slice(0, 5);
+
+    return {
+      todaySales,
+      todayBillCount: todayBills.length,
+      totalSales,
+      totalBills: activeBills.length,
+      totalGst,
+      estProfit: Math.max(0, Math.round(estProfit)),
+      cashTotal,
+      upiTotal,
+      cardTotal,
+      udhaarBillTotal,
+      payDenominator,
+      totalUdhaarDue,
+      topProducts,
+      categorySales,
+      maxCatRev,
+      lowStock,
+      days,
+      maxDaySales,
+      weekTotal,
+      recentBills,
+    };
+  }, [bills, products, customers, udhaarTxns, selectedCounter]);
+
+  function handleExportCsv() {
+    const header = 'InvoiceNo,Counter,Date,Customer,PaymentMode,Subtotal,Discount,GST,GrandTotal,Status\n';
+    const rows = bills
+      .map((b) =>
+        [
+          b.invoiceNumber,
+          b.counterCode || b.invoiceNumber?.split('-')[1] || 'C1',
+          b.createdAt,
+          `"${b.customer?.name || 'Walk-in'}"`,
+          b.payment?.mode || '',
+          b.subtotal,
+          (b.itemDiscountTotal || 0) + (b.billDiscountAmount || 0),
+          b.gstTotal || 0,
+          b.grandTotal,
+          b.status || 'completed',
+        ].join(',')
+      )
+      .join('\n');
+    const blob = new Blob([header + rows], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `smartdukaan-sales-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  // Build SVG polyline points for the 7-day sales area chart
+  const chartW = 560;
+  const chartH = 140;
+  const padX = 24;
+  const padY = 16;
+  const points = analytics.days.map((d, idx) => {
+    const x = padX + (idx * (chartW - padX * 2)) / 6;
+    const y =
+      analytics.weekTotal > 0
+        ? chartH - padY - ((d.sales / analytics.maxDaySales) * (chartH - padY * 2))
+        : chartH - padY;
+    return { x, y, ...d };
+  });
+  const linePath = points.map((p, i) => `${i === 0 ? 'M' : 'L'} ${p.x} ${p.y}`).join(' ');
+  const areaPath = `${linePath} L ${points[points.length - 1].x} ${chartH - padY} L ${points[0].x} ${chartH - padY} Z`;
+
+  return (
+    <div className="p-4 sm:p-6 max-w-6xl mx-auto space-y-5">
+      {/* Executive Header */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <h1 className="text-xl sm:text-2xl font-extrabold tracking-tight text-slate-900 dark:text-white">
+            Today&apos;s Store Overview
+          </h1>
+          <p className="text-xs sm:text-sm text-slate-500">
+            Real-time sales, counter collections, profit &amp; inventory health
+          </p>
+        </div>
+
+        <div className="flex items-center gap-2 flex-wrap">
+          <button
+            type="button"
+            onClick={handleExportCsv}
+            className="flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-bold text-slate-700 shadow-xs hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+          >
+            <Download className="h-4 w-4 text-teal-600" />
+            Export CSV
+          </button>
+          <Link
+            to="/products"
+            className="flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-bold text-slate-700 shadow-xs hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+          >
+            <PackagePlus className="h-4 w-4 text-teal-600" />
+            Products
+          </Link>
+          <Link
+            to="/pos"
+            className="flex items-center gap-1.5 rounded-xl bg-teal-600 px-4 py-2 text-xs font-bold text-white shadow-sm hover:bg-teal-700 transition"
+          >
+            <ShoppingCart className="h-4 w-4" />
+            New POS Bill
+            <ArrowRight className="h-3.5 w-3.5" />
+          </Link>
+        </div>
+      </div>
+
+      {/* Counter Filter Strip */}
+      <div className="flex items-center gap-2 overflow-x-auto no-scrollbar">
+        <button
+          type="button"
+          onClick={() => setSelectedCounter('all')}
+          className={`whitespace-nowrap rounded-xl px-3.5 py-1.5 text-xs font-bold transition ${
+            selectedCounter === 'all'
+              ? 'bg-slate-900 text-white shadow-xs dark:bg-teal-600'
+              : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300'
+          }`}
+        >
+          All Counters ({bills.filter((b) => b.status !== 'returned' && b.status !== 'cancelled').length})
+        </button>
+        {counterList.map((code) => (
+          <button
+            key={code}
+            type="button"
+            onClick={() => setSelectedCounter(code)}
+            className={`whitespace-nowrap rounded-xl px-3.5 py-1.5 text-xs font-bold transition ${
+              selectedCounter === code
+                ? 'bg-teal-600 text-white shadow-xs'
+                : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300'
+            }`}
+          >
+            {code === 'OWNER' ? 'Owner (Main)' : `Counter ${code}`}
+          </button>
+        ))}
+      </div>
+
+      {/* Primary KPI Grid (SupaPOS-style Cards with Circular Pastel Icons) */}
+      <motion.div
+        initial={{ opacity: 0, y: 8 }}
+        animate={{ opacity: 1, y: 0 }}
+        className="grid grid-cols-2 lg:grid-cols-4 gap-3.5"
+      >
+        <div className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-xs dark:border-slate-800 dark:bg-slate-900">
+          <div className="flex items-start justify-between">
+            <div>
+              <p className="text-xs font-semibold text-slate-500">Today&apos;s Sales</p>
+              <p className="mt-1.5 text-2xl font-extrabold tracking-tight text-slate-900 dark:text-white">
+                {formatINR(analytics.todaySales)}
+              </p>
+            </div>
+            <div className="flex h-10 w-10 items-center justify-center rounded-full bg-emerald-50 text-emerald-600 dark:bg-emerald-950/60">
+              <IndianRupee className="h-5 w-5" />
+            </div>
+          </div>
+          <p className="mt-2 text-[11px] font-medium text-slate-400">
+            {analytics.todayBillCount} bill(s) today • {analytics.totalBills} total
+          </p>
+        </div>
+
+        <div className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-xs dark:border-slate-800 dark:bg-slate-900">
+          <div className="flex items-start justify-between">
+            <div>
+              <p className="text-xs font-semibold text-slate-500">Est. Gross Profit</p>
+              <p className="mt-1.5 text-2xl font-extrabold tracking-tight text-emerald-600">
+                {formatINR(analytics.estProfit)}
+              </p>
+            </div>
+            <div className="flex h-10 w-10 items-center justify-center rounded-full bg-teal-50 text-teal-600 dark:bg-teal-950/60">
+              <TrendingUp className="h-5 w-5" />
+            </div>
+          </div>
+          <p className="mt-2 text-[11px] font-medium text-slate-400">
+            Revenue: {formatINR(analytics.totalSales)}
+          </p>
+        </div>
+
+        <div className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-xs dark:border-slate-800 dark:bg-slate-900">
+          <div className="flex items-start justify-between">
+            <div>
+              <p className="text-xs font-semibold text-slate-500">GST Summary</p>
+              <p className="mt-1.5 text-2xl font-extrabold tracking-tight text-slate-900 dark:text-white">
+                {formatINR(analytics.totalGst)}
+              </p>
+            </div>
+            <div className="flex h-10 w-10 items-center justify-center rounded-full bg-indigo-50 text-indigo-600 dark:bg-indigo-950/60">
+              <Receipt className="h-5 w-5" />
+            </div>
+          </div>
+          <p className="mt-2 text-[11px] font-medium text-slate-400">
+            CGST + SGST across active bills
+          </p>
+        </div>
+
+        <Link
+          to="/customers"
+          className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-xs hover:border-amber-400 transition dark:border-slate-800 dark:bg-slate-900"
+        >
+          <div className="flex items-start justify-between">
+            <div>
+              <p className="text-xs font-semibold text-slate-500">Pending Udhaar</p>
+              <p className="mt-1.5 text-2xl font-extrabold tracking-tight text-amber-600">
+                {formatINR(analytics.totalUdhaarDue)}
+              </p>
+            </div>
+            <div className="flex h-10 w-10 items-center justify-center rounded-full bg-amber-50 text-amber-600 dark:bg-amber-950/60">
+              <BookOpen className="h-5 w-5" />
+            </div>
+          </div>
+          <p className="mt-2 text-[11px] font-bold text-teal-600">Open Khata &amp; Remind →</p>
+        </Link>
+      </motion.div>
+
+      {/* Sales Overview SVG Area Chart + Payment Mode Split */}
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+        <div className="lg:col-span-2 rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-slate-900">
+          <div className="flex items-center justify-between mb-3">
+            <div>
+              <h2 className="text-sm font-bold text-slate-900 dark:text-white">
+                Sales Overview (Last 7 Days)
+              </h2>
+              <p className="text-xs text-slate-400">
+                7-Day Total: <strong className="text-teal-600">{formatINR(analytics.weekTotal)}</strong>
+              </p>
+            </div>
+            <span className="rounded-lg bg-teal-50 px-2.5 py-1 text-[11px] font-bold text-teal-700 dark:bg-teal-950/50 dark:text-teal-300">
+              {selectedCounter === 'all'
+                ? 'All Counters'
+                : selectedCounter === 'OWNER'
+                  ? 'Owner (Main)'
+                  : `Counter ${selectedCounter}`}
+            </span>
+          </div>
+
+          <div className="w-full overflow-hidden">
+            <svg viewBox={`0 0 ${chartW} ${chartH}`} className="w-full h-40">
+              <defs>
+                <linearGradient id="sdAreaGrad" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stopColor="#0d9488" stopOpacity="0.28" />
+                  <stop offset="100%" stopColor="#0d9488" stopOpacity="0.02" />
+                </linearGradient>
+              </defs>
+              {[0.25, 0.5, 0.75, 1].map((ratio) => {
+                const y = padY + ratio * (chartH - padY * 2);
+                return (
+                  <line
+                    key={ratio}
+                    x1={padX}
+                    y1={y}
+                    x2={chartW - padX}
+                    y2={y}
+                    stroke="#e2e8f0"
+                    strokeDasharray="3 3"
+                    strokeWidth="1"
+                  />
+                );
+              })}
+              <path d={areaPath} fill="url(#sdAreaGrad)" />
+              <path
+                d={linePath}
+                fill="none"
+                stroke="#0d9488"
+                strokeWidth="3"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+              {points.map((p, idx) => (
+                <g key={idx}>
+                  <circle cx={p.x} cy={p.y} r="4.5" fill="#ffffff" stroke="#0d9488" strokeWidth="2.5" />
+                  {p.sales > 0 && (
+                    <text
+                      x={p.x}
+                      y={p.y - 10}
+                      textAnchor="middle"
+                      fontSize="10"
+                      fontWeight="700"
+                      fill="#0f766e"
+                    >
+                      {formatINR(p.sales)}
+                    </text>
+                  )}
+                </g>
+              ))}
+            </svg>
+            <div className="flex justify-between px-4 text-[11px] font-semibold text-slate-400">
+              {analytics.days.map((d, idx) => (
+                <span key={idx}>{d.label}</span>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        {/* Payment Mode Split */}
+        <div className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs space-y-4 dark:border-slate-800 dark:bg-slate-900">
+          <div className="flex items-center justify-between">
+            <h2 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+              <Wallet className="h-4 w-4 text-teal-600" />
+              Payment Mode Split
+            </h2>
+          </div>
+
+          <div className="h-2.5 w-full rounded-full bg-slate-100 overflow-hidden flex dark:bg-slate-800">
+            <div
+              className="bg-emerald-500 h-full"
+              style={{ width: `${(analytics.cashTotal / analytics.payDenominator) * 100}%` }}
+            />
+            <div
+              className="bg-teal-600 h-full"
+              style={{ width: `${(analytics.upiTotal / analytics.payDenominator) * 100}%` }}
+            />
+            <div
+              className="bg-indigo-500 h-full"
+              style={{ width: `${(analytics.cardTotal / analytics.payDenominator) * 100}%` }}
+            />
+            <div
+              className="bg-amber-500 h-full"
+              style={{ width: `${(analytics.udhaarBillTotal / analytics.payDenominator) * 100}%` }}
+            />
+          </div>
+
+          <div className="space-y-2.5 text-xs">
+            <div className="flex items-center justify-between rounded-xl bg-slate-50 p-3 dark:bg-slate-800/60">
+              <span className="font-semibold text-slate-600 dark:text-slate-300 flex items-center gap-2">
+                <span className="h-2.5 w-2.5 rounded-full bg-emerald-500" />
+                Cash in Drawer
+              </span>
+              <span className="text-sm font-extrabold text-slate-900 dark:text-white">
+                {formatINR(analytics.cashTotal)}
+              </span>
+            </div>
+            <div className="flex items-center justify-between rounded-xl bg-slate-50 p-3 dark:bg-slate-800/60">
+              <span className="font-semibold text-slate-600 dark:text-slate-300 flex items-center gap-2">
+                <span className="h-2.5 w-2.5 rounded-full bg-teal-600" />
+                UPI Collections
+              </span>
+              <span className="text-sm font-extrabold text-teal-600">
+                {formatINR(analytics.upiTotal)}
+              </span>
+            </div>
+            <div className="flex items-center justify-between rounded-xl bg-slate-50 p-3 dark:bg-slate-800/60">
+              <span className="font-semibold text-slate-600 dark:text-slate-300 flex items-center gap-2">
+                <span className="h-2.5 w-2.5 rounded-full bg-indigo-500" />
+                Card / Udhaar
+              </span>
+              <span className="text-sm font-extrabold text-slate-900 dark:text-white">
+                {formatINR(analytics.cardTotal + analytics.udhaarBillTotal)}
+              </span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Counter-Wise Bills & Cash Breakdown */}
+      <div className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-slate-900">
+        <div className="flex items-center justify-between mb-3">
+          <h2 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+            <Monitor className="h-4 w-4 text-teal-600" />
+            Counter-Wise Sales &amp; Cash Breakdown
+          </h2>
+          <Link to="/bills" className="text-xs font-bold text-teal-600 hover:underline">
+            Manage All Bills →
+          </Link>
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+          {counterBreakdown.map((c) => {
+            const active = selectedCounter === c.code;
+            return (
+              <button
+                key={c.code}
+                type="button"
+                onClick={() => setSelectedCounter(active ? 'all' : c.code)}
+                className={`text-left rounded-2xl border p-4 space-y-1.5 transition ${
+                  active
+                    ? 'border-teal-500 bg-teal-50/50 ring-1 ring-teal-500/30 dark:bg-teal-950/30'
+                    : 'border-slate-100 bg-slate-50/80 hover:border-teal-300 dark:border-slate-800 dark:bg-slate-800/60'
+                }`}
+              >
+                <div className="flex items-center justify-between">
+                  <span
+                    className={`rounded-lg px-2.5 py-0.5 text-xs font-extrabold text-white ${
+                      c.code === 'OWNER' ? 'bg-slate-900 dark:bg-teal-700' : 'bg-teal-600'
+                    }`}
+                  >
+                    {c.code === 'OWNER' ? 'Owner (Main)' : `Counter ${c.code}`}
+                  </span>
+                  <span className="text-xs font-semibold text-slate-500">{c.bills} bills</span>
+                </div>
+                <p className="text-xl font-extrabold text-slate-900 dark:text-white">
+                  {formatINR(c.sales)}
+                </p>
+                <p className="text-[11px] text-slate-500">
+                  Cash: <strong>{formatINR(c.cash)}</strong> • UPI:{' '}
+                  <strong className="text-teal-600">{formatINR(c.upi)}</strong>
+                </p>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Bottom Row: Recent Transactions, Top Products, Inventory Alerts & Category Mix */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        {/* Recent Transactions */}
+        <div className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-slate-900">
+          <div className="flex items-center justify-between mb-3">
+            <h2 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+              <Clock className="h-4 w-4 text-teal-600" />
+              Recent Transactions
+            </h2>
+            <Link to="/bills" className="text-xs font-bold text-teal-600 hover:underline">
+              View All →
+            </Link>
+          </div>
+          {analytics.recentBills.length === 0 ? (
+            <p className="text-xs text-slate-400 py-8 text-center">
+              No transactions yet for this counter.
+            </p>
+          ) : (
+            <div className="space-y-2.5">
+              {analytics.recentBills.map((b) => (
+                <div
+                  key={b.id}
+                  className="flex items-center justify-between rounded-xl bg-slate-50/90 px-3.5 py-2.5 text-xs dark:bg-slate-800/60"
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <span className="font-mono font-bold text-slate-900 dark:text-white">
+                        {b.invoiceNumber}
+                      </span>
+                      <span className="rounded bg-teal-100 px-1.5 py-0.5 text-[10px] font-bold text-teal-800 dark:bg-teal-950/60 dark:text-teal-300">
+                        {b.counterCode || 'C1'}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-400 truncate mt-0.5">
+                      {b.customer?.name || 'Walk-in'} • {formatDateTime(b.createdAt)}
+                    </p>
+                  </div>
+                  <div className="text-right shrink-0 pl-2">
+                    <p className="font-extrabold text-slate-900 dark:text-white">
+                      {formatINR(b.grandTotal)}
+                    </p>
+                    <p className="text-[10px] font-bold uppercase text-emerald-600">
+                      {b.payment?.mode}
+                    </p>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* Low Stock Alerts */}
+        <div className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-slate-900">
+          <div className="flex items-center justify-between mb-3">
+            <h2 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+              <AlertTriangle className="h-4 w-4 text-amber-500" />
+              Inventory Alerts ({analytics.lowStock.length})
+            </h2>
+            <Link to="/inventory" className="text-xs font-bold text-teal-600 hover:underline">
+              Manage Inventory →
+            </Link>
+          </div>
+          {analytics.lowStock.length === 0 ? (
+            <p className="text-xs text-slate-400 py-8 text-center">
+              All products are well stocked!
+            </p>
+          ) : (
+            <div className="space-y-2.5">
+              {analytics.lowStock.slice(0, 5).map((p) => {
+                const isCritical = Number(p.stock) <= 3;
+                return (
+                  <div
+                    key={p.id}
+                    className={`flex items-center justify-between rounded-xl px-3.5 py-2.5 text-xs ${
+                      isCritical
+                        ? 'bg-rose-50/80 dark:bg-rose-950/30'
+                        : 'bg-amber-50/80 dark:bg-amber-950/30'
+                    }`}
+                  >
+                    <span className="font-bold text-slate-800 dark:text-slate-100 truncate pr-2">
+                      {p.emoji} {p.name}
+                    </span>
+                    <span
+                      className={`rounded-lg px-2.5 py-1 text-[11px] font-extrabold shrink-0 ${
+                        isCritical
+                          ? 'bg-rose-100 text-rose-700 dark:bg-rose-900/60 dark:text-rose-300'
+                          : 'bg-amber-100 text-amber-800 dark:bg-amber-900/60 dark:text-amber-200'
+                      }`}
+                    >
+                      {p.stock} {p.unit} left
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        {/* Top Selling Products */}
+        <div className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-slate-900">
+          <h2 className="text-sm font-bold text-slate-900 dark:text-white mb-3 flex items-center gap-2">
+            <Award className="h-4 w-4 text-teal-600" />
+            Top-Selling Products
+          </h2>
+          {analytics.topProducts.length === 0 ? (
+            <p className="text-xs text-slate-400 py-8 text-center">No sales recorded yet.</p>
+          ) : (
+            <div className="space-y-2.5">
+              {analytics.topProducts.map((tp, idx) => (
+                <div
+                  key={tp.name}
+                  className="flex items-center justify-between rounded-xl bg-slate-50/90 px-3.5 py-2.5 text-xs dark:bg-slate-800/60"
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <span className="flex h-6 w-6 items-center justify-center rounded-lg bg-teal-50 text-[11px] font-extrabold text-teal-700 dark:bg-teal-950/60 dark:text-teal-300 shrink-0">
+                      {idx + 1}
+                    </span>
+                    <span className="font-bold text-slate-800 dark:text-slate-100 truncate">
+                      {tp.name}
+                    </span>
+                  </div>
+                  <span className="font-extrabold text-teal-600 shrink-0 pl-2">
+                    {formatINR(tp.revenue)}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* Grocery Category Sales */}
+        <div className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-slate-900">
+          <h2 className="text-sm font-bold text-slate-900 dark:text-white mb-3 flex items-center gap-2">
+            <Layers className="h-4 w-4 text-teal-600" />
+            Grocery Category Mix
+          </h2>
+          <div className="space-y-2.5">
+            {analytics.categorySales.map((cat) => (
+              <div key={cat.id} className="space-y-1">
+                <div className="flex justify-between text-xs">
+                  <span className="font-semibold text-slate-700 dark:text-slate-300">
+                    {cat.label}
+                  </span>
+                  <span className="font-bold text-slate-900 dark:text-white">
+                    {formatINR(cat.revenue)}
+                  </span>
+                </div>
+                <div className="h-2 w-full rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                  <div
+                    className="h-full rounded-full bg-teal-600 transition-all duration-500"
+                    style={{
+                      width: `${cat.revenue > 0 ? Math.max(8, (cat.revenue / analytics.maxCatRev) * 100) : 0}%`,
+                    }}
+                  />
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

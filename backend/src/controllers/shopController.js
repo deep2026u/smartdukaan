@@ -1,0 +1,71 @@
+import Shop from '../models/Shop.js';
+
+export async function getShopProfile(req, res, next) {
+  try {
+    const shop = await Shop.findOne({ businessId: req.businessId });
+    if (!shop) return res.status(404).json({ message: 'Shop not found' });
+    res.json({ shop });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function updateShopProfile(req, res, next) {
+  try {
+    const allowed = [
+      'name',
+      'address',
+      'phone',
+      'gstin',
+      'upiId',
+      'counterPrefix',
+      'setupCompleted',
+      'paperSize',
+      'receiptFooter',
+      'showGstinOnReceipt',
+      'showMrpSavings',
+      'gstEnabled',
+      'gstMode',
+      'defaultGstPercent',
+      'stateName',
+    ];
+    const updates = {};
+    for (const key of allowed) {
+      if (req.body[key] !== undefined) updates[key] = req.body[key];
+    }
+
+    if (updates.gstin) {
+      updates.gstin = String(updates.gstin).trim().toUpperCase();
+      if (!/^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$/.test(updates.gstin)) {
+        return res.status(400).json({ message: 'Invalid 15-character GSTIN format' });
+      }
+      const dupGstin = await Shop.findOne({
+        gstin: updates.gstin,
+        businessId: { $ne: req.businessId },
+      });
+      if (dupGstin) {
+        return res.status(409).json({ message: 'Another shop is already registered with this GSTIN.' });
+      }
+    }
+
+    if (updates.phone) {
+      updates.phone = String(updates.phone).replace(/\D/g, '').slice(-10);
+      const dupPhone = await Shop.findOne({
+        phone: updates.phone,
+        businessId: { $ne: req.businessId },
+      });
+      if (dupPhone) {
+        return res.status(409).json({ message: 'Another shop is already registered with this mobile number.' });
+      }
+    }
+
+    const shop = await Shop.findOneAndUpdate(
+      { businessId: req.businessId },
+      { $set: updates },
+      { new: true }
+    );
+    res.json({ shop });
+  } catch (err) {
+    next(err);
+  }
+}
