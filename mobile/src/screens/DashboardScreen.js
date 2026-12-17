@@ -1,11 +1,34 @@
 import React, { useMemo } from 'react';
-import { View, Text, ScrollView, TouchableOpacity, StyleSheet } from 'react-native';
+import {
+  View,
+  Text,
+  ScrollView,
+  TouchableOpacity,
+  StyleSheet,
+  useWindowDimensions,
+} from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { LogOut, AlertTriangle, Wallet } from 'lucide-react-native';
+import { useNavigation } from '@react-navigation/native';
+import {
+  LogOut,
+  AlertTriangle,
+  Wallet,
+  ShoppingCart,
+  Package,
+  BookOpen,
+  TrendingUp,
+  Award,
+  CheckCircle2,
+  Clock,
+} from 'lucide-react-native';
 import { useAppStore } from '../store/useAppStore';
 import { formatINR } from '../utils/formatters';
 
 export default function DashboardScreen() {
+  const navigation = useNavigation();
+  const { width } = useWindowDimensions();
+  const isWide = width >= 640;
+
   const shop = useAppStore((s) => s.shop);
   const user = useAppStore((s) => s.user);
   const bills = useAppStore((s) => s.bills);
@@ -15,66 +38,215 @@ export default function DashboardScreen() {
   const logout = useAppStore((s) => s.logout);
 
   const stats = useMemo(() => {
-    const active = bills.filter((b) => b.status !== 'returned');
-    const totalSales = active.reduce((s, b) => s + (b.grandTotal || 0), 0);
+    const active = bills.filter((b) => b.status !== 'returned' && b.status !== 'cancelled');
+    const todayStr = new Date().toISOString().slice(0, 10);
+    const todayBills = active.filter((b) => (b.createdAt || '').slice(0, 10) === todayStr);
+
+    const todaySales = todayBills.reduce((s, b) => s + Number(b.grandTotal || 0), 0);
+    const totalSales = active.reduce((s, b) => s + Number(b.grandTotal || 0), 0);
+    const pendingSync = bills.filter((b) => b.syncStatus === 'pending').length;
+
     const udhaarCash = udhaarTxns
       .filter((t) => t.type === 'payment' && t.mode === 'cash')
-      .reduce((s, t) => s + (t.amount || 0), 0);
+      .reduce((s, t) => s + Number(t.amount || 0), 0);
     const udhaarUpi = udhaarTxns
       .filter((t) => t.type === 'payment' && t.mode === 'upi')
-      .reduce((s, t) => s + (t.amount || 0), 0);
-    const cashTotal = active.reduce((s, b) => s + (b.payment?.cashAmount || 0), 0) + udhaarCash;
-    const upiTotal = active.reduce((s, b) => s + (b.payment?.upiAmount || 0), 0) + udhaarUpi;
-    const pendingUdhaar = customers.reduce((s, c) => s + Math.max(0, c.udhaarBalance || 0), 0);
-    const lowStock = products.filter((p) => p.stock <= (p.lowStockThreshold || 10));
-    return { totalSales, billCount: active.length, cashTotal, upiTotal, pendingUdhaar, lowStock };
+      .reduce((s, t) => s + Number(t.amount || 0), 0);
+
+    const cashTotal =
+      active.reduce((s, b) => s + Number(b.payment?.cashAmount || 0), 0) + udhaarCash;
+    const upiTotal =
+      active.reduce((s, b) => s + Number(b.payment?.upiAmount || 0), 0) + udhaarUpi;
+    const udhaarTotal = active.reduce((s, b) => s + Number(b.payment?.udhaarAmount || 0), 0);
+    const pendingUdhaar = customers.reduce((s, c) => s + Math.max(0, Number(c.udhaarBalance || 0)), 0);
+
+    const prodMap = new Map(products.map((p) => [p.id, p]));
+    let estProfit = 0;
+    const itemStats = new Map();
+    for (const b of active) {
+      for (const item of b.items || []) {
+        const prod = prodMap.get(item.productId);
+        const unitCost = prod ? Number(prod.purchasePrice || 0) : Number(item.sellingPrice || 0) * 0.82;
+        const qtyEq = item.isLoose ? Number(item.weightGrams || 0) / 1000 : Number(item.qty || 0);
+        estProfit += Number(item.lineTotal || 0) - unitCost * qtyEq;
+
+        const prev = itemStats.get(item.name) || { name: item.name, revenue: 0, count: 0 };
+        prev.revenue += Number(item.lineTotal || 0);
+        prev.count += item.isLoose ? 1 : Number(item.qty || 1);
+        itemStats.set(item.name, prev);
+      }
+    }
+
+    const topItems = Array.from(itemStats.values())
+      .sort((a, b) => b.revenue - a.revenue)
+      .slice(0, 4);
+    const lowStock = products.filter((p) => Number(p.stock || 0) <= Number(p.lowStockThreshold || 10));
+
+    return {
+      todaySales,
+      todayCount: todayBills.length,
+      totalSales,
+      billCount: active.length,
+      estProfit: Math.max(0, Math.round(estProfit)),
+      cashTotal,
+      upiTotal,
+      udhaarTotal,
+      pendingUdhaar,
+      pendingSync,
+      topItems,
+      lowStock,
+    };
   }, [bills, products, customers, udhaarTxns]);
+
+  const payTotal = stats.cashTotal + stats.upiTotal + stats.udhaarTotal || 1;
+  const cashPct = Math.round((stats.cashTotal / payTotal) * 100);
+  const upiPct = Math.round((stats.upiTotal / payTotal) * 100);
 
   return (
     <SafeAreaView style={styles.safe} edges={['top']}>
       <ScrollView contentContainerStyle={styles.container}>
+        {/* Top Store Header */}
         <View style={styles.headerRow}>
           <View style={{ flex: 1 }}>
             <Text style={styles.title}>{shop?.name || 'SmartDukaan'}</Text>
             <Text style={styles.sub}>
-              {user?.name} • Counter {shop?.counterPrefix || 'C1'}
+              {user?.name || 'Owner'} • Counter {shop?.counterPrefix || 'C1'}
             </Text>
+          </View>
+          <View style={styles.offlineBadge}>
+            {stats.pendingSync > 0 ? (
+              <>
+                <Clock color="#d97706" size={13} />
+                <Text style={styles.offlineBadgeWarn}>{stats.pendingSync} Pending</Text>
+              </>
+            ) : (
+              <>
+                <CheckCircle2 color="#059669" size={13} />
+                <Text style={styles.offlineBadgeOk}>Offline Ready</Text>
+              </>
+            )}
           </View>
           <TouchableOpacity onPress={logout} style={styles.logoutBtn}>
             <LogOut color="#ef4444" size={18} />
           </TouchableOpacity>
         </View>
 
-        <View style={styles.kpiGrid}>
-          <View style={styles.kpiCard}>
-            <Text style={styles.kpiLabel}>Total Sales</Text>
-            <Text style={styles.kpiValue}>{formatINR(stats.totalSales)}</Text>
-            <Text style={styles.kpiSub}>{stats.billCount} bill(s)</Text>
+        {/* Executive Dark-Emerald Hero Summary */}
+        <View style={styles.heroCard}>
+          <View style={styles.heroTop}>
+            <View>
+              <Text style={styles.heroEyebrow}>TODAY&apos;S SALES</Text>
+              <Text style={styles.heroAmount}>{formatINR(stats.todaySales)}</Text>
+              <Text style={styles.heroSub}>
+                {stats.todayCount} bill(s) today • All-time: {formatINR(stats.totalSales)}
+              </Text>
+            </View>
+            <View style={styles.heroIconBox}>
+              <TrendingUp color="#34d399" size={24} />
+            </View>
           </View>
-          <View style={styles.kpiCard}>
-            <Text style={styles.kpiLabel}>Pending Udhaar</Text>
-            <Text style={[styles.kpiValue, { color: '#d97706' }]}>
-              {formatINR(stats.pendingUdhaar)}
-            </Text>
-            <Text style={styles.kpiSub}>{customers.length} customers</Text>
+
+          <View style={styles.heroStatsRow}>
+            <View style={styles.heroMiniStat}>
+              <Text style={styles.heroMiniLabel}>Est. Profit</Text>
+              <Text style={styles.heroMiniVal}>{formatINR(stats.estProfit)}</Text>
+            </View>
+            <View style={styles.heroMiniStat}>
+              <Text style={styles.heroMiniLabel}>Total Bills</Text>
+              <Text style={styles.heroMiniVal}>{stats.billCount}</Text>
+            </View>
+            <View style={styles.heroMiniStat}>
+              <Text style={styles.heroMiniLabel}>Udhaar Due</Text>
+              <Text style={[styles.heroMiniVal, { color: '#fbbf24' }]}>
+                {formatINR(stats.pendingUdhaar)}
+              </Text>
+            </View>
           </View>
         </View>
 
-        <View style={styles.card}>
-          <View style={styles.cardHeader}>
-            <Wallet color="#0d9488" size={18} />
-            <Text style={styles.cardTitle}>Day-End Collections</Text>
+        {/* Quick Actions */}
+        <View style={styles.quickRow}>
+          <TouchableOpacity
+            onPress={() => navigation.navigate('POS')}
+            style={[styles.quickBtn, { backgroundColor: '#0d9488' }]}
+          >
+            <ShoppingCart color="#fff" size={16} />
+            <Text style={styles.quickBtnTextLight}>New Bill</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            onPress={() => navigation.navigate('Products')}
+            style={styles.quickBtn}
+          >
+            <Package color="#0f766e" size={16} />
+            <Text style={styles.quickBtnText}>Products</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            onPress={() => navigation.navigate('Udhaar')}
+            style={styles.quickBtn}
+          >
+            <BookOpen color="#b45309" size={16} />
+            <Text style={styles.quickBtnText}>Udhaar</Text>
+          </TouchableOpacity>
+        </View>
+
+        {/* Responsive 2-column grid on wide/tablet screens */}
+        <View style={isWide ? styles.wideRow : styles.stackCol}>
+          {/* Day-End Collections */}
+          <View style={[styles.card, isWide && { flex: 1 }]}>
+            <View style={styles.cardHeader}>
+              <Wallet color="#0d9488" size={18} />
+              <Text style={styles.cardTitle}>Payment Mode Split</Text>
+            </View>
+
+            <View style={styles.progressBar}>
+              <View style={[styles.progressSeg, { flex: Math.max(1, cashPct), backgroundColor: '#10b981' }]} />
+              <View style={[styles.progressSeg, { flex: Math.max(0, upiPct), backgroundColor: '#0d9488' }]} />
+              <View
+                style={[
+                  styles.progressSeg,
+                  { flex: Math.max(0, 100 - cashPct - upiPct), backgroundColor: '#f59e0b' },
+                ]}
+              />
+            </View>
+
+            <View style={styles.rowBetween}>
+              <Text style={styles.rowLabel}>Cash in Drawer</Text>
+              <Text style={styles.rowVal}>{formatINR(stats.cashTotal)}</Text>
+            </View>
+            <View style={styles.rowBetween}>
+              <Text style={styles.rowLabel}>UPI Collections</Text>
+              <Text style={[styles.rowVal, { color: '#0d9488' }]}>{formatINR(stats.upiTotal)}</Text>
+            </View>
+            <View style={styles.rowBetween}>
+              <Text style={styles.rowLabel}>Udhaar Credit Bills</Text>
+              <Text style={[styles.rowVal, { color: '#d97706' }]}>{formatINR(stats.udhaarTotal)}</Text>
+            </View>
           </View>
-          <View style={styles.rowBetween}>
-            <Text style={styles.rowLabel}>Cash in Drawer</Text>
-            <Text style={styles.rowVal}>{formatINR(stats.cashTotal)}</Text>
-          </View>
-          <View style={styles.rowBetween}>
-            <Text style={styles.rowLabel}>UPI Collections</Text>
-            <Text style={[styles.rowVal, { color: '#0d9488' }]}>{formatINR(stats.upiTotal)}</Text>
+
+          {/* Top Selling Items */}
+          <View style={[styles.card, isWide && { flex: 1 }]}>
+            <View style={styles.cardHeader}>
+              <Award color="#0d9488" size={18} />
+              <Text style={styles.cardTitle}>Top-Selling Items</Text>
+            </View>
+            {stats.topItems.length === 0 ? (
+              <Text style={styles.empty}>Create bills in POS to see top items.</Text>
+            ) : (
+              stats.topItems.map((item, idx) => (
+                <View key={item.name} style={styles.lowRow}>
+                  <Text style={{ fontWeight: '700', color: '#0f172a', flex: 1 }} numberOfLines={1}>
+                    {idx + 1}. {item.name}
+                  </Text>
+                  <Text style={{ fontWeight: '800', color: '#0d9488' }}>
+                    {formatINR(item.revenue)}
+                  </Text>
+                </View>
+              ))
+            )}
           </View>
         </View>
 
+        {/* Low-Stock Alerts */}
         <View style={styles.card}>
           <View style={styles.cardHeader}>
             <AlertTriangle color="#f59e0b" size={18} />
@@ -83,9 +255,9 @@ export default function DashboardScreen() {
           {stats.lowStock.length === 0 ? (
             <Text style={styles.empty}>All products are well stocked!</Text>
           ) : (
-            stats.lowStock.map((p) => (
+            stats.lowStock.slice(0, 8).map((p) => (
               <View key={p.id} style={styles.lowRow}>
-                <Text style={{ fontWeight: '700', color: '#0f172a' }}>
+                <Text style={{ fontWeight: '700', color: '#0f172a', flex: 1 }} numberOfLines={1}>
                   {p.emoji} {p.name}
                 </Text>
                 <Text style={styles.lowBadge}>
@@ -102,23 +274,106 @@ export default function DashboardScreen() {
 
 const styles = StyleSheet.create({
   safe: { flex: 1, backgroundColor: '#f8fafc' },
-  container: { padding: 16, gap: 14 },
-  headerRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  container: { padding: 16, gap: 14, paddingBottom: 28 },
+  headerRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   title: { fontSize: 20, fontWeight: '800', color: '#0f172a' },
   sub: { fontSize: 12, color: '#64748b', marginTop: 2 },
+  offlineBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: '#fff',
+    borderWidth: 1,
+    borderColor: '#e2e8f0',
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 20,
+  },
+  offlineBadgeOk: { fontSize: 11, fontWeight: '700', color: '#059669' },
+  offlineBadgeWarn: { fontSize: 11, fontWeight: '700', color: '#d97706' },
   logoutBtn: { padding: 10, borderRadius: 12, backgroundColor: '#fef2f2' },
-  kpiGrid: { flexDirection: 'row', gap: 12 },
-  kpiCard: { flex: 1, backgroundColor: '#fff', borderRadius: 18, padding: 16, borderWidth: 1, borderColor: '#e2e8f0' },
-  kpiLabel: { fontSize: 12, fontWeight: '600', color: '#64748b' },
-  kpiValue: { fontSize: 22, fontWeight: '800', color: '#0f172a', marginTop: 4 },
-  kpiSub: { fontSize: 11, color: '#94a3b8', marginTop: 2 },
-  card: { backgroundColor: '#fff', borderRadius: 18, padding: 16, borderWidth: 1, borderColor: '#e2e8f0', gap: 10 },
+  heroCard: {
+    backgroundColor: '#063b36',
+    borderRadius: 22,
+    padding: 18,
+    gap: 14,
+  },
+  heroTop: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start' },
+  heroEyebrow: { fontSize: 11, fontWeight: '800', color: '#6ee7b7', letterSpacing: 0.8 },
+  heroAmount: { fontSize: 30, fontWeight: '900', color: '#fff', marginTop: 2 },
+  heroSub: { fontSize: 12, color: '#a7f3d0', marginTop: 4 },
+  heroIconBox: {
+    width: 44,
+    height: 44,
+    borderRadius: 14,
+    backgroundColor: 'rgba(255,255,255,0.12)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  heroStatsRow: { flexDirection: 'row', gap: 10 },
+  heroMiniStat: {
+    flex: 1,
+    backgroundColor: 'rgba(255,255,255,0.1)',
+    borderRadius: 14,
+    padding: 10,
+  },
+  heroMiniLabel: { fontSize: 10, fontWeight: '600', color: '#a7f3d0' },
+  heroMiniVal: { fontSize: 15, fontWeight: '800', color: '#fff', marginTop: 2 },
+  quickRow: { flexDirection: 'row', gap: 10 },
+  quickBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    height: 44,
+    borderRadius: 14,
+    backgroundColor: '#fff',
+    borderWidth: 1,
+    borderColor: '#e2e8f0',
+  },
+  quickBtnTextLight: { fontSize: 13, fontWeight: '800', color: '#fff' },
+  quickBtnText: { fontSize: 13, fontWeight: '700', color: '#0f172a' },
+  wideRow: { flexDirection: 'row', gap: 14 },
+  stackCol: { gap: 14 },
+  card: {
+    backgroundColor: '#fff',
+    borderRadius: 18,
+    padding: 16,
+    borderWidth: 1,
+    borderColor: '#e2e8f0',
+    gap: 10,
+  },
   cardHeader: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  cardTitle: { fontSize: 15, fontWeight: '700', color: '#0f172a' },
-  rowBetween: { flexDirection: 'row', justifyContent: 'space-between', backgroundColor: '#f8fafc', padding: 12, borderRadius: 12 },
+  cardTitle: { fontSize: 15, fontWeight: '800', color: '#0f172a' },
+  progressBar: { flexDirection: 'row', height: 8, borderRadius: 6, overflow: 'hidden', gap: 2 },
+  progressSeg: { height: '100%' },
+  rowBetween: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    backgroundColor: '#f8fafc',
+    padding: 12,
+    borderRadius: 12,
+  },
   rowLabel: { fontSize: 13, fontWeight: '600', color: '#475569' },
-  rowVal: { fontSize: 15, fontWeight: '800', color: '#0f172a' },
-  lowRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', backgroundColor: '#fff1f2', padding: 10, borderRadius: 12 },
-  lowBadge: { fontSize: 12, fontWeight: '800', color: '#be123c' },
-  empty: { fontSize: 12, color: '#94a3b8' },
+  rowVal: { fontSize: 14, fontWeight: '800', color: '#0f172a' },
+  lowRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: '#f8fafc',
+    padding: 11,
+    borderRadius: 12,
+  },
+  lowBadge: {
+    fontSize: 12,
+    fontWeight: '800',
+    color: '#b45309',
+    backgroundColor: '#fef3c7',
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 8,
+  },
+  empty: { fontSize: 13, color: '#94a3b8' },
 });

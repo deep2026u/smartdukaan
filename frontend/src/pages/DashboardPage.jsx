@@ -16,6 +16,8 @@ import {
   Award,
   Monitor,
   Clock,
+  RefreshCw,
+  CheckCircle2,
 } from 'lucide-react';
 import { db, pullLatestFromCloud } from '../services/db';
 import { PRODUCT_CATEGORIES } from '../utils/demoData';
@@ -27,9 +29,11 @@ export default function DashboardPage() {
   const [customers, setCustomers] = useState([]);
   const [udhaarTxns, setUdhaarTxns] = useState([]);
   const [selectedCounter, setSelectedCounter] = useState('all');
+  const [refreshing, setRefreshing] = useState(false);
 
-  useEffect(() => {
-    async function loadDashboard() {
+  async function loadDashboard() {
+    setRefreshing(true);
+    try {
       if (navigator.onLine && localStorage.getItem('sd_token')) {
         await pullLatestFromCloud().catch(() => {});
       }
@@ -43,7 +47,12 @@ export default function DashboardPage() {
       setProducts(p);
       setCustomers(c);
       setUdhaarTxns(u);
+    } finally {
+      setRefreshing(false);
     }
+  }
+
+  useEffect(() => {
     loadDashboard();
   }, []);
 
@@ -254,6 +263,19 @@ export default function DashboardPage() {
         </div>
 
         <div className="flex items-center gap-2 flex-wrap">
+          <span className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-50 border border-emerald-200 px-3 py-2 text-[11px] font-bold text-emerald-700 dark:bg-emerald-950/40 dark:border-emerald-900 dark:text-emerald-300">
+            <CheckCircle2 className="h-3.5 w-3.5" />
+            Offline Billing Ready
+          </span>
+          <button
+            type="button"
+            onClick={loadDashboard}
+            disabled={refreshing}
+            className="flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-700 shadow-xs hover:bg-slate-50 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 text-teal-600 ${refreshing ? 'animate-spin' : ''}`} />
+            Refresh
+          </button>
           <button
             type="button"
             onClick={handleExportCsv}
