@@ -1,0 +1,92 @@
+import React from 'react';
+import { NavigationContainer } from '@react-navigation/native';
+import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
+import {
+  LayoutDashboard,
+  ShoppingCart,
+  Package,
+  BookOpen,
+  ReceiptText,
+} from 'lucide-react-native';
+import { useAppStore } from '../store/useAppStore';
+import LoginScreen from '../screens/LoginScreen';
+import DashboardScreen from '../screens/DashboardScreen';
+import PosScreen from '../screens/PosScreen';
+import ProductsScreen from '../screens/ProductsScreen';
+import CustomersScreen from '../screens/CustomersScreen';
+import BillsScreen from '../screens/BillsScreen';
+
+const Tab = createBottomTabNavigator();
+
+export default function AppNavigator() {
+  const ready = useAppStore((s) => s.ready);
+  const user = useAppStore((s) => s.user);
+
+  if (!ready) return null;
+
+  if (!user) {
+    return <LoginScreen />;
+  }
+
+  const initialRoute = (user?.role || 'owner') === 'owner' ? 'Dashboard' : 'POS';
+
+  return (
+    <NavigationContainer>
+      <Tab.Navigator
+        initialRouteName={initialRoute}
+        screenOptions={{
+          headerShown: false,
+          tabBarActiveTintColor: '#0d9488',
+          tabBarInactiveTintColor: '#64748b',
+          tabBarStyle: {
+            height: 62,
+            paddingBottom: 8,
+            paddingTop: 6,
+            borderTopColor: '#e2e8f0',
+          },
+          tabBarLabelStyle: {
+            fontSize: 11,
+            fontWeight: '700',
+          },
+        }}
+      >
+        <Tab.Screen
+          name="Dashboard"
+          component={DashboardScreen}
+          options={{
+            tabBarIcon: ({ color, size }) => <LayoutDashboard color={color} size={size} />,
+          }}
+        />
+        <Tab.Screen
+          name="POS"
+          component={PosScreen}
+          options={{
+            tabBarLabel: 'POS Billing',
+            tabBarIcon: ({ color, size }) => <ShoppingCart color={color} size={size} />,
+          }}
+        />
+        <Tab.Screen
+          name="Products"
+          component={ProductsScreen}
+          options={{
+            tabBarIcon: ({ color, size }) => <Package color={color} size={size} />,
+          }}
+        />
+        <Tab.Screen
+          name="Udhaar"
+          component={CustomersScreen}
+          options={{
+            tabBarIcon: ({ color, size }) => <BookOpen color={color} size={size} />,
+          }}
+        />
+        <Tab.Screen
+          name="Bills"
+          component={BillsScreen}
+          options={{
+            tabBarIcon: ({ color, size }) => <ReceiptText color={color} size={size} />,
+          }}
+        />
+      </Tab.Navigator>
+    </NavigationContainer>
+  );
+}
