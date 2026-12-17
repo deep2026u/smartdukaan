@@ -37,13 +37,20 @@ export async function syncBills(req, res, next) {
         continue;
       }
 
+      const rawPhone = String(b.customer?.phone || '').replace(/\D/g, '');
+      const cleanPhone = rawPhone.length >= 10 ? rawPhone.slice(-10) : '';
+      const customerName = String(b.customer?.name || '').trim();
+
       const invoice = await Invoice.create({
         businessId: req.businessId,
         clientTxnId: b.clientTxnId,
         invoiceNumber: b.invoiceNumber,
         counterCode: b.counterCode || 'C1',
         cashierId: req.user.userId,
-        customer: b.customer || {},
+        customer: {
+          name: customerName || 'Customer',
+          phone: cleanPhone || String(b.customer?.phone || '').trim(),
+        },
         items: b.items || [],
         subtotal: b.subtotal,
         itemDiscountTotal: b.itemDiscountTotal || 0,
@@ -76,25 +83,40 @@ export async function syncBills(req, res, next) {
         }
       }
 
-      // Record Udhaar if payment mode is udhaar
-      if (b.payment?.mode === 'udhaar' && b.customer?.phone) {
-        const cleanPhone = String(b.customer.phone).replace(/\D/g, '').slice(-10);
+      // Save/upsert customer on every bill when mobile number is provided (all payment modes)
+      if (cleanPhone) {
+        const isUdhaar = b.payment?.mode === 'udhaar';
+        const updateDoc = {
+          $setOnInsert: {
+            businessId: req.businessId,
+            phone: cleanPhone,
+          },
+        };
+        if (customerName && customerName !== 'Walk-in Customer') {
+          updateDoc.$set = { name: customerName };
+        } else {
+          updateDoc.$setOnInsert.name = customerName || 'Customer';
+        }
+        if (isUdhaar) {
+          updateDoc.$inc = { udhaarBalance: Number(b.grandTotal || 0) };
+        }
+
         const cust = await Customer.findOneAndUpdate(
           { businessId: req.businessId, phone: cleanPhone },
-          {
-            $setOnInsert: { name: b.customer.name || 'Customer', phone: cleanPhone, businessId: req.businessId },
-            $inc: { udhaarBalance: Number(b.grandTotal || 0) },
-          },
+          updateDoc,
           { upsert: true, new: true }
         );
-        await UdhaarTransaction.create({
-          businessId: req.businessId,
-          customerId: cust._id,
-          type: 'credit',
-          amount: b.grandTotal,
-          mode: 'udhaar',
-          note: `Bill ${b.invoiceNumber}`,
-        });
+
+        if (isUdhaar) {
+          await UdhaarTransaction.create({
+            businessId: req.businessId,
+            customerId: cust._id,
+            type: 'credit',
+            amount: b.grandTotal,
+            mode: 'udhaar',
+            note: `Bill ${b.invoiceNumber}`,
+          });
+        }
       }
 
       req.io?.to(req.businessId).emit('bill:synced', { invoiceNumber: invoice.invoiceNumber });

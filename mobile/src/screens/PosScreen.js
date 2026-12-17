@@ -222,12 +222,16 @@ export default function PosScreen() {
 
   async function handleCheckout() {
     if (totals.items.length === 0) return;
+    if (custPhone.replace(/\D/g, '').length < 10) {
+      Alert.alert('Mobile Required', 'Please enter a valid 10-digit Customer Mobile Number.');
+      return;
+    }
     if (payMode === 'upi' && !upiConfirmed) {
       Alert.alert('Confirm UPI', 'Please tap "Confirm UPI Payment Received" first.');
       return;
     }
-    if (payMode === 'udhaar' && (!custName.trim() || custPhone.replace(/\D/g, '').length < 10)) {
-      Alert.alert('Customer Required', 'Enter Customer Name and 10-digit Mobile for Udhaar.');
+    if (payMode === 'udhaar' && !custName.trim()) {
+      Alert.alert('Customer Name Required', 'Enter Customer Name for Udhaar.');
       return;
     }
 
@@ -630,7 +634,7 @@ export default function PosScreen() {
                 value={custPhone}
                 onChangeText={setCustPhone}
                 keyboardType="phone-pad"
-                placeholder={payMode === 'udhaar' ? '10-digit Mobile *' : 'WhatsApp Mobile (Optional)'}
+                placeholder="Customer Mobile (10-digit) *"
                 style={styles.input}
               />
             </View>
@@ -742,7 +746,11 @@ export default function PosScreen() {
               onPress={() => Linking.openURL(buildWhatsAppBillUrl(completedBill, shop))}
             >
               <MessageCircle color="#fff" size={18} />
-              <Text style={styles.primaryBtnText}>Share on WhatsApp</Text>
+              <Text style={styles.primaryBtnText}>
+                {completedBill?.customer?.phone
+                  ? `Send Bill to ${completedBill.customer.phone} (WhatsApp)`
+                  : 'Share on WhatsApp'}
+              </Text>
             </TouchableOpacity>
             <TouchableOpacity
               style={[styles.primaryBtn, { marginTop: 8 }]}

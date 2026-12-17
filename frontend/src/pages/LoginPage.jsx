@@ -109,7 +109,7 @@ export default function LoginPage() {
         return;
       }
       try {
-        await authApi.register({
+        const { data } = await authApi.register({
           ownerName: ownerName.trim(),
           shopName: shopName.trim(),
           phone: cleanPhone,
@@ -117,37 +117,73 @@ export default function LoginPage() {
           password,
         });
         await clearAllLocalData();
-        setPassword('');
-        setMode('login');
+        if (data?.token) {
+          localStorage.setItem('sd_token', data.token);
+        }
+        const registeredShop = {
+          ...DEFAULT_SHOP,
+          ...(data?.shop || {}),
+          id: 'shop-demo-1',
+          name: shopName.trim(),
+          phone: cleanPhone,
+          gstin: cleanGstin,
+          setupCompleted: false,
+        };
+        await db.shopProfile.put(registeredShop);
+        dispatch(setShopProfile(registeredShop));
+        dispatch(
+          loginSuccess({
+            user: data?.user || {
+              id: 'user-owner-1',
+              name: ownerName.trim(),
+              phone: cleanPhone,
+              role: 'owner',
+            },
+          })
+        );
         dispatch(
           showToast({
-            message: 'Shop registered! Please sign in with your mobile & password.',
+            message: 'Account created! Complete your shop details to finish registration.',
             type: 'success',
           })
         );
+        navigate('/setup');
         return;
       } catch (err) {
         if (err.response?.data?.message) {
           dispatch(showToast({ message: err.response.data.message, type: 'error' }));
           return;
         }
-        // Backend unreachable -> offline local fallback -> still prompt login
+        // Backend unreachable -> offline local fallback -> continue to setup wizard
         localStorage.removeItem('sd_token');
+        await clearAllLocalData();
         const localShop = {
           ...DEFAULT_SHOP,
+          id: 'shop-demo-1',
           name: shopName.trim(),
-          phone: phone.trim(),
+          phone: cleanPhone,
+          gstin: cleanGstin,
           setupCompleted: false,
         };
         await db.shopProfile.put(localShop);
-        setPassword('');
-        setMode('login');
+        dispatch(setShopProfile(localShop));
+        dispatch(
+          loginSuccess({
+            user: {
+              id: 'user-owner-local',
+              name: ownerName.trim(),
+              phone: cleanPhone,
+              role: 'owner',
+            },
+          })
+        );
         dispatch(
           showToast({
-            message: 'Shop created locally! Please sign in to continue.',
+            message: 'Shop created locally! Complete your shop setup next.',
             type: 'success',
           })
         );
+        navigate('/setup');
         return;
       }
     }

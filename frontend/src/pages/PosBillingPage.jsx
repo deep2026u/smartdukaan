@@ -267,36 +267,42 @@ export default function PosBillingPage() {
           }
         }
 
-        if (payment.mode === 'udhaar' && pos.customer?.phone) {
-          const cleanPhone = pos.customer.phone.replace(/\D/g, '').slice(-10);
+        const rawPhone = (pos.customer?.phone || '').replace(/\D/g, '');
+        if (rawPhone.length >= 10) {
+          const cleanPhone = rawPhone.slice(-10);
+          const isUdhaar = payment.mode === 'udhaar';
           let cust = await db.customers.where('phone').equals(cleanPhone).first();
           const nowIso = new Date().toISOString();
+          const cleanName = pos.customer?.name?.trim();
           if (!cust) {
             cust = {
               id: `cust-${Date.now()}`,
-              name: pos.customer.name.trim() || 'Customer',
+              name: cleanName || 'Customer',
               phone: cleanPhone,
-              udhaarBalance: totals.grandTotal,
+              udhaarBalance: isUdhaar ? totals.grandTotal : 0,
               createdAt: nowIso,
             };
           } else {
             cust = {
               ...cust,
-              name: pos.customer.name.trim() || cust.name,
-              udhaarBalance:
-                Math.round((Number(cust.udhaarBalance || 0) + totals.grandTotal) * 100) / 100,
+              name: cleanName && cleanName !== 'Walk-in Customer' ? cleanName : cust.name,
+              udhaarBalance: isUdhaar
+                ? Math.round((Number(cust.udhaarBalance || 0) + totals.grandTotal) * 100) / 100
+                : Number(cust.udhaarBalance || 0),
             };
           }
           await db.customers.put(cust);
-          await db.udhaarTransactions.put({
-            id: `udh-${Date.now()}`,
-            customerId: cust.id,
-            type: 'credit',
-            amount: totals.grandTotal,
-            mode: 'udhaar',
-            note: `Bill ${invoiceNumber}`,
-            createdAt: nowIso,
-          });
+          if (isUdhaar) {
+            await db.udhaarTransactions.put({
+              id: `udh-${Date.now()}`,
+              customerId: cust.id,
+              type: 'credit',
+              amount: totals.grandTotal,
+              mode: 'udhaar',
+              note: `Bill ${invoiceNumber}`,
+              createdAt: nowIso,
+            });
+          }
         }
 
         if (shop) {

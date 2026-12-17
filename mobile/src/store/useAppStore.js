@@ -226,33 +226,39 @@ export const useAppStore = create((set, get) => ({
       }
     }
 
-    // 3. Update Udhaar in SQLite if credit bill
-    if (payment.mode === 'udhaar' && customer?.phone) {
-      const cleanPhone = customer.phone.replace(/\D/g, '').slice(-10);
+    // 3. Save/upsert customer in SQLite on every bill (and update Udhaar if credit bill)
+    const rawPhone = String(customer?.phone || '').replace(/\D/g, '');
+    if (rawPhone.length >= 10) {
+      const cleanPhone = rawPhone.slice(-10);
+      const isUdhaar = payment.mode === 'udhaar';
       const existing = customers.find((c) => c.phone === cleanPhone);
       const custId = existing?.id || `cust-${Date.now()}`;
-      const nextBal = existing
-        ? Math.round((Number(existing.udhaarBalance || 0) + grandTotal) * 100) / 100
-        : grandTotal;
+      const nextBal = isUdhaar
+        ? existing
+          ? Math.round((Number(existing.udhaarBalance || 0) + grandTotal) * 100) / 100
+          : grandTotal
+        : Number(existing?.udhaarBalance || 0);
 
       await sqliteDb.upsertCustomer({
         id: custId,
         _id: existing?._id,
-        name: customer.name || existing?.name || 'Customer',
+        name: customer.name?.trim() || existing?.name || 'Customer',
         phone: cleanPhone,
         udhaarBalance: nextBal,
         createdAt: existing?.createdAt || now,
       });
 
-      await sqliteDb.insertUdhaarTxn({
-        id: `udh-${Date.now()}`,
-        customerId: custId,
-        type: 'credit',
-        amount: grandTotal,
-        mode: 'udhaar',
-        note: `Bill ${invoiceNumber}`,
-        createdAt: now,
-      });
+      if (isUdhaar) {
+        await sqliteDb.insertUdhaarTxn({
+          id: `udh-${Date.now()}`,
+          customerId: custId,
+          type: 'credit',
+          amount: grandTotal,
+          mode: 'udhaar',
+          note: `Bill ${invoiceNumber}`,
+          createdAt: now,
+        });
+      }
     }
 
     await sqliteDb.saveShop({ ...shop, invoiceSeq: seq + 1 });

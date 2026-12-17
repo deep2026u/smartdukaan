@@ -56,19 +56,22 @@ export default function CheckoutModal({
     mode === 'split' ? splitUpiNum : grandTotal
   }&cu=INR`;
 
+  const hasValidPhone = (customer.phone || '').replace(/\D/g, '').length >= 10;
   const hasValidUdhaarCustomer =
-    customer.name?.trim().length > 0 && customer.phone?.replace(/\D/g, '').length >= 10;
+    customer.name?.trim().length > 0 && hasValidPhone;
 
   const canComplete =
-    mode === 'cash'
-      ? tenderedNum >= grandTotal
-      : mode === 'upi'
-        ? upiConfirmed
-        : mode === 'split'
-          ? splitUpiNum === 0 || upiConfirmed
-          : mode === 'udhaar'
-            ? hasValidUdhaarCustomer
-            : true;
+    !hasValidPhone
+      ? false
+      : mode === 'cash'
+        ? tenderedNum >= grandTotal
+        : mode === 'upi'
+          ? upiConfirmed
+          : mode === 'split'
+            ? splitUpiNum === 0 || upiConfirmed
+            : mode === 'udhaar'
+              ? hasValidUdhaarCustomer
+              : true;
 
   function handleConfirm() {
     if (!canComplete) return;
@@ -159,13 +162,23 @@ export default function CheckoutModal({
               <Phone className="absolute left-3 top-3 h-4 w-4 text-slate-400" />
               <input
                 type="tel"
+                required
                 value={customer.phone}
                 onChange={(e) => onCustomerChange({ phone: e.target.value })}
-                placeholder={mode === 'udhaar' ? '10-digit Mobile *' : 'WhatsApp Mobile (10-digit)'}
-                className="w-full rounded-xl border border-slate-200 bg-slate-50 py-2.5 pl-9 pr-3 text-xs font-medium focus:border-teal-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800"
+                placeholder="Customer Mobile (10-digit) *"
+                className={`w-full rounded-xl border bg-slate-50 py-2.5 pl-9 pr-3 text-xs font-medium focus:bg-white focus:outline-none dark:bg-slate-800 ${
+                  !hasValidPhone
+                    ? 'border-rose-300 focus:border-rose-500 dark:border-rose-800'
+                    : 'border-slate-200 focus:border-teal-500 dark:border-slate-700'
+                }`}
               />
             </div>
           </div>
+          {!hasValidPhone && (
+            <p className="-mt-2 mb-3 text-[11px] font-semibold text-rose-600 dark:text-rose-400">
+              * 10-digit Customer Mobile Number is required for billing.
+            </p>
+          )}
 
           {/* Payment Mode Tabs */}
           <div className="grid grid-cols-5 gap-1.5 mb-4">

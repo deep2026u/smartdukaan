@@ -5,7 +5,7 @@ import { motion } from 'framer-motion';
 import { Store, Receipt, CheckCircle2, ArrowRight, ArrowLeft, Sparkles } from 'lucide-react';
 import { db, DEFAULT_SHOP } from '../services/db';
 import { shopApi } from '../services/api';
-import { setShopProfile } from '../store/authSlice';
+import { setShopProfile, logout } from '../store/authSlice';
 import { setLang, showToast } from '../store/uiSlice';
 
 export default function SetupWizardPage() {
@@ -15,12 +15,13 @@ export default function SetupWizardPage() {
   const currentLang = useSelector((s) => s.ui.lang);
 
   const [step, setStep] = useState(1);
+  const [saving, setSaving] = useState(false);
   const [form, setForm] = useState({
-    name: existingShop?.name || DEFAULT_SHOP.name,
-    address: existingShop?.address || DEFAULT_SHOP.address,
-    phone: existingShop?.phone || DEFAULT_SHOP.phone,
-    gstin: existingShop?.gstin || DEFAULT_SHOP.gstin,
-    upiId: existingShop?.upiId || DEFAULT_SHOP.upiId,
+    name: existingShop?.name || '',
+    address: existingShop?.address || '',
+    phone: existingShop?.phone || '',
+    gstin: existingShop?.gstin || '',
+    upiId: existingShop?.upiId || '',
     counterPrefix: existingShop?.counterPrefix || 'C1',
     lang: currentLang,
   });
@@ -30,7 +31,7 @@ export default function SetupWizardPage() {
       setForm((prev) => ({
         ...prev,
         name: existingShop.name || prev.name,
-        address: existingShop.address || prev.address,
+        address: existingShop.address || '',
         phone: existingShop.phone || prev.phone,
         gstin: existingShop.gstin || '',
         upiId: existingShop.upiId || '',
@@ -40,28 +41,53 @@ export default function SetupWizardPage() {
   }, [existingShop]);
 
   async function completeSetup() {
-    const updatedShop = {
-      ...(existingShop || DEFAULT_SHOP),
-      name: form.name.trim() || DEFAULT_SHOP.name,
-      address: form.address.trim(),
-      phone: form.phone.trim(),
-      gstin: form.gstin.trim().toUpperCase(),
-      upiId: form.upiId.trim(),
-      counterPrefix: form.counterPrefix.trim().toUpperCase() || 'C1',
-      setupCompleted: true,
-    };
-    await db.shopProfile.put(updatedShop);
-    if (localStorage.getItem('sd_token')) {
-      try {
-        await shopApi.updateProfile(updatedShop);
-      } catch {
-        // ignore offline error
-      }
+    if (!form.name.trim()) {
+      dispatch(showToast({ message: 'Shop Name is required', type: 'error' }));
+      setStep(1);
+      return;
     }
-    dispatch(setShopProfile(updatedShop));
-    dispatch(setLang(form.lang));
-    dispatch(showToast({ message: 'Shop setup complete! Welcome to your Dashboard.', type: 'success' }));
-    navigate('/dashboard');
+    setSaving(true);
+    try {
+      const updatedShop = {
+        ...(existingShop || DEFAULT_SHOP),
+        id: 'shop-demo-1',
+        name: form.name.trim(),
+        address: form.address.trim(),
+        phone: form.phone.trim(),
+        gstin: form.gstin.trim().toUpperCase(),
+        upiId: form.upiId.trim(),
+        counterPrefix: form.counterPrefix.trim().toUpperCase() || 'C1',
+        setupCompleted: true,
+      };
+      await db.shopProfile.put(updatedShop);
+      if (localStorage.getItem('sd_token')) {
+        try {
+          await shopApi.updateProfile(updatedShop);
+        } catch {
+          // ignore offline error
+        }
+      }
+      dispatch(setShopProfile(updatedShop));
+      dispatch(setLang(form.lang));
+      dispatch(logout());
+      dispatch(
+        showToast({
+          message: 'Registration complete! Please sign in with your mobile & password.',
+          type: 'success',
+        })
+      );
+      navigate('/login', { replace: true });
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  function handleNextStep() {
+    if (step === 1 && !form.name.trim()) {
+      dispatch(showToast({ message: 'Please enter your Shop Name', type: 'error' }));
+      return;
+    }
+    setStep((s) => Math.min(3, s + 1));
   }
 
   return (
@@ -70,7 +96,7 @@ export default function SetupWizardPage() {
         {/* Progress Header */}
         <div className="mb-6">
           <div className="flex items-center justify-between text-xs font-bold uppercase tracking-wider text-teal-600 mb-2">
-            <span>15-Min Shop Setup</span>
+            <span>Shop Registration Setup</span>
             <span>Step {step} of 3</span>
           </div>
           <div className="h-2 w-full rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
@@ -199,15 +225,19 @@ export default function SetupWizardPage() {
               </div>
               <div>
                 <h2 className="text-xl font-extrabold text-slate-900 dark:text-white">
-                  Your Kirana POS is Ready!
+                  Shop Registration Complete!
                 </h2>
                 <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
-                  Your shop profile is configured. Add products or scan barcodes to start billing immediately.
+                  Your shop profile and billing settings are saved. Sign in next to open your Dashboard.
                 </p>
               </div>
               <div className="rounded-2xl bg-slate-50 p-4 text-left text-xs space-y-1.5 dark:bg-slate-800">
                 <p><span className="font-semibold">Shop:</span> {form.name}</p>
+                <p><span className="font-semibold">Phone:</span> {form.phone || 'Not set'}</p>
+                <p><span className="font-semibold">Address:</span> {form.address || 'Not set'}</p>
+                <p><span className="font-semibold">GSTIN:</span> {form.gstin || 'Unregistered / Exempt'}</p>
                 <p><span className="font-semibold">UPI ID:</span> {form.upiId || 'Not set'}</p>
+                <p><span className="font-semibold">POS Language:</span> {form.lang === 'hi' ? 'हिन्दी (Hindi)' : 'English'}</p>
                 <p className="flex items-center gap-1 text-teal-600 font-semibold pt-1">
                   <Sparkles className="h-3.5 w-3.5" /> Offline-first billing enabled
                 </p>
@@ -239,7 +269,7 @@ export default function SetupWizardPage() {
             {step < 3 ? (
               <button
                 type="button"
-                onClick={() => setStep(step + 1)}
+                onClick={handleNextStep}
                 className="flex items-center gap-2 rounded-xl bg-teal-600 px-6 py-2.5 text-sm font-bold text-white shadow-sm hover:bg-teal-700"
               >
                 Continue
@@ -248,10 +278,11 @@ export default function SetupWizardPage() {
             ) : (
               <button
                 type="button"
+                disabled={saving}
                 onClick={completeSetup}
-                className="flex items-center gap-2 rounded-xl bg-emerald-600 px-6 py-3 text-sm font-bold text-white shadow-md hover:bg-emerald-700"
+                className="flex items-center gap-2 rounded-xl bg-emerald-600 px-6 py-3 text-sm font-bold text-white shadow-md hover:bg-emerald-700 disabled:opacity-60"
               >
-                Start Billing Now
+                {saving ? 'Saving...' : 'Complete & Go to Login'}
                 <ArrowRight className="h-4 w-4" />
               </button>
             )}

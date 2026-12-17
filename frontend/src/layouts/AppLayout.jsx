@@ -22,7 +22,6 @@ import {
   Menu,
   X,
   Bell,
-  HelpCircle,
 } from 'lucide-react';
 import {
   toggleTheme,
@@ -161,7 +160,7 @@ export default function AppLayout() {
         </div>
 
         {/* Nav Links */}
-        <nav className="flex-1 px-3 py-4 space-y-1.5 overflow-y-auto">
+        <nav className="flex-1 min-h-0 px-3 py-5 space-y-2.5 sm:space-y-3 overflow-y-auto">
           {navItems.map((item) => {
             const Icon = item.icon;
             return (
@@ -171,19 +170,19 @@ export default function AppLayout() {
                 onClick={onNavigate}
                 title={isCollapsed ? item.label : undefined}
                 className={({ isActive }) =>
-                  `flex items-center justify-between rounded-xl px-3.5 py-2.5 text-sm font-semibold transition ${isCollapsed ? 'justify-center px-2' : ''
+                  `flex items-center justify-between rounded-xl px-3.5 py-3 text-sm font-semibold transition ${isCollapsed ? 'justify-center px-2' : ''
                   } ${isActive
                     ? 'bg-[#10b981] text-white shadow-md shadow-emerald-950/30'
-                    : 'text-emerald-100/80 hover:bg-white/10 hover:text-white'
+                    : 'text-emerald-100/85 hover:bg-white/10 hover:text-white'
                   }`
                 }
               >
-                <span className="flex items-center gap-3">
+                <span className="flex items-center gap-3 min-w-0">
                   <Icon className="h-5 w-5 shrink-0" />
-                  {!isCollapsed && <span>{item.label}</span>}
+                  {!isCollapsed && <span className="truncate">{item.label}</span>}
                 </span>
                 {!isCollapsed && item.badge > 0 && (
-                  <span className="rounded-full bg-amber-400 px-2 py-0.5 text-[10px] font-extrabold text-slate-900">
+                  <span className="rounded-full bg-amber-400 px-2 py-0.5 text-[10px] font-extrabold text-slate-900 shrink-0">
                     {item.badge}
                   </span>
                 )}
@@ -192,49 +191,29 @@ export default function AppLayout() {
           })}
         </nav>
 
-        {/* Bottom Support / Sync Card + Logout */}
-        <div className="p-3 space-y-2.5 border-t border-white/10">
+        {/* Bottom Store Profile & Logout */}
+        <div className="p-3 space-y-2 border-t border-white/10 shrink-0">
           {!isCollapsed && (
-            <div className="rounded-2xl bg-white/10 p-3.5 space-y-2.5">
-              <div className="flex items-start gap-2">
-                <HelpCircle className="h-4 w-4 text-emerald-300 shrink-0 mt-0.5" />
-                <div>
-                  <p className="text-xs font-bold text-white">
-                    {isOnline ? 'Cloud Sync Ready' : 'Offline Mode Active'}
-                  </p>
-                  <p className="text-[11px] text-emerald-100/75 leading-snug mt-0.5">
-                    {pendingSyncCount > 0
-                      ? `${pendingSyncCount} bill(s) waiting to sync.`
-                      : 'All bills & stock are up to date.'}
-                  </p>
-                </div>
+            <div className="flex items-center gap-2.5 rounded-xl bg-white/10 px-3 py-2.5">
+              <div className="flex h-8 w-8 items-center justify-center rounded-full bg-amber-400 text-xs font-extrabold text-slate-900 shrink-0">
+                {(user?.name || 'O')[0].toUpperCase()}
               </div>
-              <button
-                type="button"
-                onClick={handleManualSync}
-                className="w-full flex items-center justify-center gap-1.5 rounded-xl bg-[#10b981] py-2 text-xs font-bold text-white hover:bg-emerald-400 transition"
-              >
-                <RefreshCw className={`h-3.5 w-3.5 ${isSyncing ? 'animate-spin' : ''}`} />
-                {pendingSyncCount > 0 ? `Sync (${pendingSyncCount})` : 'Sync Now'}
-              </button>
-              <a
-                href={`https://wa.me/919876543210?text=${encodeURIComponent(
-                  `Hi SmartDukaan Support, need help with shop: ${shop?.name || 'My Store'}`
-                )}`}
-                target="_blank"
-                rel="noreferrer"
-                className="block w-full text-center text-[11px] font-semibold text-emerald-200 hover:text-white pt-0.5"
-              >
-                WhatsApp Support →
-              </a>
+              <div className="min-w-0 flex-1">
+                <p className="text-xs font-bold text-white truncate">
+                  {user?.name || 'Shop Owner'}
+                </p>
+                <p className="text-[10px] text-emerald-200/85 truncate">
+                  {isOwner ? 'Owner' : `Counter ${user?.assignedCounter || 'C1'}`} •{' '}
+                  {isOnline ? 'Online' : 'Offline'}
+                </p>
+              </div>
             </div>
           )}
-
           <button
             type="button"
             onClick={handleLogout}
-            className={`w-full flex items-center gap-2 rounded-xl px-3 py-2 text-xs font-semibold text-rose-200 hover:bg-rose-500/20 hover:text-white transition ${isCollapsed ? 'justify-center' : 'justify-center'
-              }`}
+            title={isCollapsed ? t(lang, 'logout') : undefined}
+            className="w-full flex items-center justify-center gap-2 rounded-xl bg-white/5 px-3 py-2.5 text-xs font-semibold text-rose-200 hover:bg-rose-500/20 hover:text-white transition"
           >
             <LogOut className="h-4 w-4 shrink-0" />
             {!isCollapsed && <span>{t(lang, 'logout')}</span>}
@@ -326,7 +305,7 @@ export default function AppLayout() {
           </div>
 
           {/* Center Date & Time (Desktop) */}
-          <div className="hidden lg:flex items-center gap-3 text-xs font-medium text-emerald-100/85">
+          <div className="hidden lg:flex items-center gap-2.5 text-xs font-medium text-emerald-100/85">
             <span>{nowStr}</span>
             <span className="inline-flex items-center gap-1.5 rounded-full bg-white/10 px-2.5 py-1 text-[11px] font-semibold">
               {isOnline ? (
@@ -336,6 +315,15 @@ export default function AppLayout() {
               )}
               {isOnline ? t(lang, 'online') : t(lang, 'offline')}
             </span>
+            <button
+              type="button"
+              onClick={handleManualSync}
+              title="Sync bills & refresh cloud data"
+              className="inline-flex items-center gap-1 rounded-full bg-white/10 px-2.5 py-1 text-[11px] font-semibold text-emerald-100 hover:bg-white/20 transition"
+            >
+              <RefreshCw className={`h-3 w-3 ${isSyncing ? 'animate-spin' : ''}`} />
+              {pendingSyncCount > 0 ? `Sync (${pendingSyncCount})` : 'Sync'}
+            </button>
           </div>
 
           {/* Right Controls & User Profile */}

@@ -22,6 +22,8 @@ export function generateInvoiceNumber(prefix = 'C1', seq = 1) {
 }
 
 export function buildWhatsAppBillUrl(bill, shop) {
+  const digits = String(bill.customer?.phone || '').replace(/\D/g, '');
+  const last10 = digits.length >= 10 ? digits.slice(-10) : digits;
   const lines = [
     `*${shop?.name || 'SmartDukaan Store'}*`,
     shop?.address ? shop.address : null,
@@ -30,6 +32,7 @@ export function buildWhatsAppBillUrl(bill, shop) {
     `Bill No: *${bill.invoiceNumber}*`,
     `Date: ${formatDateTime(bill.createdAt)}`,
     bill.customer?.name ? `Customer: ${bill.customer.name}` : null,
+    last10 ? `Mobile: ${last10}` : null,
     `--------------------------------`,
     ...(bill.items || []).map((item) => {
       const qtyLabel = item.isLoose
@@ -40,6 +43,7 @@ export function buildWhatsAppBillUrl(bill, shop) {
       return `• ${item.name} (${qtyLabel}) — *${formatINR(item.lineTotal)}*`;
     }),
     `--------------------------------`,
+    bill.gstTotal > 0 ? `GST: ${formatINR(bill.gstTotal)}` : null,
     `*Grand Total: ${formatINR(bill.grandTotal)}*`,
     `Payment: ${String(bill.payment?.mode || 'cash').toUpperCase()}`,
     `Thank you for shopping! 🙏`,
@@ -47,7 +51,6 @@ export function buildWhatsAppBillUrl(bill, shop) {
     .filter(Boolean)
     .join('\n');
 
-  const phone = bill.customer?.phone?.replace(/\D/g, '');
-  const target = phone && phone.length === 10 ? `91${phone}` : phone || '';
+  const target = last10.length === 10 ? `91${last10}` : '';
   return `https://wa.me/${target}?text=${encodeURIComponent(lines)}`;
 }
