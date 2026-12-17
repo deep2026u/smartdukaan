@@ -228,17 +228,11 @@ export default function LoginPage() {
       const isOwner = (data.user?.role || 'owner') === 'owner';
       navigate(cloudShop.setupCompleted ? (isOwner ? '/dashboard' : '/pos') : '/setup');
     } catch (err) {
-      if (err.response?.status === 401) {
-        dispatch(showToast({ message: err.response.data?.message || 'Invalid credentials', type: 'error' }));
-        return;
-      }
       localStorage.removeItem('sd_token');
-      finishAuth({
-        id: 'user-owner-1',
-        name: 'Rajesh Gupta',
-        phone: phone.trim() || '9876543210',
-        role: 'owner',
-      });
+      const msg =
+        err.response?.data?.message ||
+        'Cannot connect to server. Check your internet or backend API URL.';
+      dispatch(showToast({ message: msg, type: 'error' }));
     }
   }
 
