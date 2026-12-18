@@ -74,8 +74,12 @@ export default function StaffPage() {
       const [staffRes, logRes] = await Promise.all([staffApi.list(), staffApi.activity()]);
       setStaff(staffRes.data?.staff || []);
       setLogs(logRes.data?.logs || []);
-    } catch {
-      dispatch(showToast({ message: 'Unable to load staff list right now.', type: 'error' }));
+    } catch (err) {
+      const msg =
+        err.response?.status === 401
+          ? 'Session expired (or JWT secret changed). Please Logout and sign in again.'
+          : err.response?.data?.message || 'Unable to load staff list right now.';
+      dispatch(showToast({ message: msg, type: 'error' }));
     } finally {
       setLoading(false);
     }
