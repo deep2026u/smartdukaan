@@ -19,6 +19,7 @@ const productSchema = new mongoose.Schema(
     unit: { type: String, default: 'packet' },
     isLoose: { type: Boolean, default: false },
     emoji: { type: String, default: '📦' },
+    imageUrl: { type: String, default: '' },
   },
   { timestamps: true }
 );

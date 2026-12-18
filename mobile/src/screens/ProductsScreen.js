@@ -6,6 +6,7 @@ import {
   TouchableOpacity,
   FlatList,
   Modal,
+  Image,
   StyleSheet,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -22,6 +23,7 @@ export default function ProductsScreen() {
   const [bulkOpen, setBulkOpen] = useState(false);
   const [name, setName] = useState('');
   const [barcode, setBarcode] = useState('');
+  const [imageUrl, setImageUrl] = useState('');
   const [price, setPrice] = useState('');
   const [stock, setStock] = useState('20');
   const [isLoose, setIsLoose] = useState(false);
@@ -51,9 +53,11 @@ export default function ProductsScreen() {
       unit: isLoose ? 'kg' : 'packet',
       isLoose,
       emoji: isLoose ? '⚖️' : '📦',
+      imageUrl: imageUrl.trim(),
     });
     setName('');
     setBarcode('');
+    setImageUrl('');
     setPrice('');
     setModalOpen(false);
   }
@@ -90,9 +94,15 @@ export default function ProductsScreen() {
         contentContainerStyle={{ padding: 14, gap: 10 }}
         renderItem={({ item }) => (
           <View style={styles.card}>
+            {item.imageUrl ? (
+              <Image
+                source={{ uri: item.imageUrl }}
+                style={{ width: 42, height: 42, borderRadius: 10, marginRight: 10, backgroundColor: '#f1f5f9' }}
+              />
+            ) : null}
             <View style={{ flex: 1 }}>
               <Text style={styles.prodName}>
-                {item.emoji} {item.name}
+                {!item.imageUrl ? `${item.emoji} ` : ''}{item.name}
               </Text>
               <Text style={styles.prodMeta}>
                 {item.sku} • {item.barcode}
@@ -130,6 +140,12 @@ export default function ProductsScreen() {
               value={barcode}
               onChangeText={setBarcode}
               placeholder="Barcode (optional)"
+              style={styles.input}
+            />
+            <TextInput
+              value={imageUrl}
+              onChangeText={setImageUrl}
+              placeholder="Image URL (optional)"
               style={styles.input}
             />
             <TextInput

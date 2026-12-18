@@ -9,9 +9,10 @@ import {
   FileText,
   MessageCircle,
   Eye,
+  CalendarDays,
 } from 'lucide-react';
 import { db, syncPendingBillsToServer, pullLatestFromCloud, returnOrCancelBill } from '../services/db';
-import { billApi } from '../services/api';
+import { billApi, cashApi } from '../services/api';
 import { formatDateTime, formatINR, buildWhatsAppBillUrl } from '../utils/formatters';
 import { setIsSyncing, setPendingSyncCount, showToast } from '../store/uiSlice';
 import InvoiceModal from '../components/pos/InvoiceModal';
@@ -22,16 +23,35 @@ export default function BillsPage() {
   const shop = useSelector((s) => s.auth.shop);
 
   const [bills, setBills] = useState([]);
-  const [filter, setFilter] = useState('all'); // 'all' | 'pending' | 'synced'
+  const [products, setProducts] = useState([]);
+  const [cashEntries, setCashEntries] = useState(() => {
+    try {
+      return JSON.parse(localStorage.getItem('sd_cash_entries') || '[]');
+    } catch {
+      return [];
+    }
+  });
+  const [filter, setFilter] = useState('all'); // 'all' | 'pending' | 'synced' | 'daily'
   const [counterFilter, setCounterFilter] = useState('all');
   const [selectedBill, setSelectedBill] = useState(null);
 
   async function loadBills(shouldPull = false) {
     if (shouldPull && navigator.onLine && localStorage.getItem('sd_token')) {
-      await pullLatestFromCloud().catch(() => {});
+      const [, cRes] = await Promise.all([
+        pullLatestFromCloud().catch(() => {}),
+        cashApi.list().catch(() => null),
+      ]);
+      if (cRes?.data?.entries) {
+        setCashEntries(cRes.data.entries);
+        localStorage.setItem('sd_cash_entries', JSON.stringify(cRes.data.entries));
+      }
     }
-    const all = await db.bills.orderBy('createdAt').reverse().toArray();
+    const [all, prods] = await Promise.all([
+      db.bills.orderBy('createdAt').reverse().toArray(),
+      db.products.toArray(),
+    ]);
     setBills(all);
+    setProducts(prods);
     const pending = all.filter((b) => b.syncStatus === 'pending').length;
     dispatch(setPendingSyncCount(pending));
   }
@@ -87,7 +107,7 @@ export default function BillsPage() {
 
   const filteredBills = useMemo(() => {
     return bills.filter((b) => {
-      if (filter !== 'all' && b.syncStatus !== filter) return false;
+      if (filter !== 'all' && filter !== 'daily' && b.syncStatus !== filter) return false;
       if (counterFilter !== 'all') {
         const code = b.counterCode || b.invoiceNumber?.split('-')[1] || 'C1';
         if (code !== counterFilter) return false;
@@ -95,6 +115,55 @@ export default function BillsPage() {
       return true;
     });
   }, [bills, filter, counterFilter]);
+
+  const dailyHistory = useMemo(() => {
+    const productMap = new Map();
+    for (const p of products) {
+      if (p.id) productMap.set(p.id, p);
+      if (p._id) productMap.set(p._id, p);
+    }
+    const dayMap = new Map();
+    for (const bill of bills) {
+      if (bill.status === 'returned' || bill.status === 'cancelled') continue;
+      if (counterFilter !== 'all') {
+        const code = bill.counterCode || bill.invoiceNumber?.split('-')[1] || 'C1';
+        if (code !== counterFilter) continue;
+      }
+      const iso = (bill.createdAt || '').slice(0, 10);
+      if (!iso) continue;
+      const entry = dayMap.get(iso) || { date: iso, bills: 0, sales: 0, grossProfit: 0, expenses: 0 };
+      entry.bills += 1;
+      entry.sales += Number(bill.grandTotal || 0);
+      for (const item of bill.items || []) {
+        const prod = productMap.get(item.productId);
+        const unitCost =
+          prod && Number(prod.purchasePrice) > 0
+            ? Number(prod.purchasePrice)
+            : Number(item.sellingPrice || 0) * 0.85;
+        const qtyEq = item.isLoose ? Number(item.weightGrams || 0) / 1000 : Number(item.qty || 0);
+        entry.grossProfit += Number(item.lineTotal || 0) - unitCost * qtyEq;
+      }
+      dayMap.set(iso, entry);
+    }
+    for (const ce of cashEntries) {
+      if (ce.type !== 'out') continue;
+      if (counterFilter !== 'all' && (ce.counterCode || 'OWNER') !== counterFilter) continue;
+      const iso = (ce.entryDate || ce.createdAt || '').slice(0, 10);
+      if (!iso) continue;
+      const entry = dayMap.get(iso) || { date: iso, bills: 0, sales: 0, grossProfit: 0, expenses: 0 };
+      entry.expenses += Number(ce.amount || 0);
+      dayMap.set(iso, entry);
+    }
+    return Array.from(dayMap.values())
+      .sort((a, b) => b.date.localeCompare(a.date))
+      .map((d) => ({
+        ...d,
+        sales: Math.round(d.sales * 100) / 100,
+        grossProfit: Math.max(0, Math.round(d.grossProfit * 100) / 100),
+        expenses: Math.round(d.expenses * 100) / 100,
+        netProfit: Math.round((Math.max(0, d.grossProfit) - d.expenses) * 100) / 100,
+      }));
+  }, [bills, products, cashEntries, counterFilter]);
 
   async function handleSyncNow() {
     if (!isOnline) {
@@ -185,11 +254,12 @@ export default function BillsPage() {
 
       {/* Filter Tabs & Counter Filter */}
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
           {[
             { id: 'all', label: `All (${bills.length})` },
             { id: 'pending', label: `Pending Sync (${stats.pendingCount})` },
             { id: 'synced', label: `Synced (${bills.length - stats.pendingCount})` },
+            { id: 'daily', label: 'Daily Sales & Profit' },
           ].map((tab) => (
             <button
               key={tab.id}
@@ -222,7 +292,69 @@ export default function BillsPage() {
         )}
       </div>
 
-      {/* Bills List */}
+      {/* Daily Sales & Profit History OR Bills List */}
+      {filter === 'daily' ? (
+        <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+          <div className="flex items-center justify-between mb-3">
+            <div>
+              <h2 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                <CalendarDays className="h-4 w-4 text-teal-600" />
+                Daily Sales &amp; Profit History
+              </h2>
+              <p className="text-xs text-slate-400">Day-by-day revenue, gross profit, and expenses</p>
+            </div>
+            <span className="text-xs font-bold text-slate-400">{dailyHistory.length} day(s)</span>
+          </div>
+          {dailyHistory.length === 0 ? (
+            <p className="text-xs text-slate-400 py-8 text-center">No daily sales recorded yet.</p>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead>
+                  <tr className="border-b border-slate-100 text-[11px] font-bold text-slate-400 dark:border-slate-800">
+                    <th className="py-2 pr-3">Date</th>
+                    <th className="py-2 px-3">Bills</th>
+                    <th className="py-2 px-3">Day Sales</th>
+                    <th className="py-2 px-3">Est. Profit</th>
+                    <th className="py-2 px-3">Expenses</th>
+                    <th className="py-2 pl-3 text-right">Net Profit</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
+                  {dailyHistory.map((d) => (
+                    <tr key={d.date} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/30">
+                      <td className="py-2.5 pr-3 font-bold text-slate-800 dark:text-slate-100 whitespace-nowrap">
+                        {new Date(`${d.date}T00:00:00`).toLocaleDateString('en-IN', {
+                          day: '2-digit',
+                          month: 'short',
+                          year: 'numeric',
+                        })}
+                      </td>
+                      <td className="py-2.5 px-3 font-semibold text-slate-500">{d.bills}</td>
+                      <td className="py-2.5 px-3 font-extrabold text-slate-900 dark:text-white">
+                        {formatINR(d.sales)}
+                      </td>
+                      <td className="py-2.5 px-3 font-bold text-teal-600">
+                        {formatINR(d.grossProfit)}
+                      </td>
+                      <td className="py-2.5 px-3 font-semibold text-rose-600">
+                        {d.expenses > 0 ? `-${formatINR(d.expenses)}` : '—'}
+                      </td>
+                      <td
+                        className={`py-2.5 pl-3 text-right font-extrabold ${
+                          d.netProfit >= 0 ? 'text-emerald-600' : 'text-rose-600'
+                        }`}
+                      >
+                        {formatINR(d.netProfit)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      ) : (
       <div className="space-y-2.5">
         {filteredBills.length === 0 ? (
           <div className="rounded-2xl border border-dashed border-slate-300 py-12 text-center text-sm text-slate-400 dark:border-slate-800">
@@ -299,6 +431,7 @@ export default function BillsPage() {
           ))
         )}
       </div>
+      )}
 
       <InvoiceModal
         bill={selectedBill}

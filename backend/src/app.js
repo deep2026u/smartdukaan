@@ -11,6 +11,7 @@ import customerRoutes from './routes/customerRoutes.js';
 import staffRoutes from './routes/staffRoutes.js';
 import subscriptionRoutes from './routes/subscriptionRoutes.js';
 import inventoryRoutes from './routes/inventoryRoutes.js';
+import cashRoutes from './routes/cashRoutes.js';
 
 export function getAllowedOrigins() {
   const raw = process.env.CORS_ORIGIN || 'http://localhost:5173,http://localhost:8085';
@@ -57,6 +58,7 @@ export function createApp(io = null) {
   app.use('/api/staff', staffRoutes);
   app.use('/api/subscription', subscriptionRoutes);
   app.use('/api/inventory', inventoryRoutes);
+  app.use('/api/cash', cashRoutes);
 
   app.use(errorHandler);
   return app;

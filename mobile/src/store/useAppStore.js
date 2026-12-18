@@ -7,6 +7,7 @@ import { generateInvoiceNumber } from '../utils/formatters';
 
 const SESSION_KEY = 'sd_mob_session';
 const TOKEN_KEY = 'sd_mob_token';
+const CASH_KEY = 'sd_mob_cash_entries';
 
 export const useAppStore = create((set, get) => ({
   ready: false,
@@ -16,11 +17,16 @@ export const useAppStore = create((set, get) => ({
   bills: [],
   customers: [],
   udhaarTxns: [],
+  cashEntries: [],
 
   async init() {
     try {
-      const rawSession = await AsyncStorage.getItem(SESSION_KEY);
+      const [rawSession, rawCash] = await Promise.all([
+        AsyncStorage.getItem(SESSION_KEY),
+        AsyncStorage.getItem(CASH_KEY),
+      ]);
       const user = rawSession ? JSON.parse(rawSession) : null;
+      const cashEntries = rawCash ? JSON.parse(rawCash) : [];
       const [shop, products, bills, customers, udhaarTxns] = await Promise.all([
         sqliteDb.getShop(),
         sqliteDb.getProducts(200),
@@ -28,7 +34,7 @@ export const useAppStore = create((set, get) => ({
         sqliteDb.getCustomers(),
         sqliteDb.getUdhaarTxns(),
       ]);
-      set({ ready: true, user, shop, products, bills, customers, udhaarTxns });
+      set({ ready: true, user, shop, products, bills, customers, udhaarTxns, cashEntries });
     } catch {
       set({ ready: true });
     }
@@ -87,11 +93,12 @@ export const useAppStore = create((set, get) => ({
     const token = await AsyncStorage.getItem(TOKEN_KEY);
     if (!token) return false;
 
-    const [shopRes, prodRes, billRes, custRes] = await Promise.all([
+    const [shopRes, prodRes, billRes, custRes, cashRes] = await Promise.all([
       mobileApi.getShopProfile(),
       mobileApi.listProducts({ limit: 500 }),
       mobileApi.listBills(),
       mobileApi.listCustomers(),
+      mobileApi.listCashEntries().catch(() => null),
     ]);
 
     if (shopRes.data?.shop) {
@@ -111,8 +118,54 @@ export const useAppStore = create((set, get) => ({
     for (const c of custRes.data?.customers || []) {
       await sqliteDb.upsertCustomer({ ...c, id: c._id });
     }
+    if (cashRes?.data?.entries) {
+      await AsyncStorage.setItem(CASH_KEY, JSON.stringify(cashRes.data.entries));
+      set({ cashEntries: cashRes.data.entries });
+    }
     await get().reloadFromSqlite();
     return true;
+  },
+
+  async addCashEntry({ type, amount, note = '' }) {
+    const num = Number(amount);
+    if (!num || num <= 0) return null;
+    const { shop, cashEntries } = get();
+    const payload = {
+      type,
+      category: type === 'opening' ? 'opening_float' : type === 'in' ? 'other_in' : 'expense',
+      amount: num,
+      note: String(note || '').trim(),
+      counterCode: shop?.counterPrefix || 'OWNER',
+    };
+    let created = {
+      _id: `cash-${Date.now()}`,
+      ...payload,
+      createdAt: new Date().toISOString(),
+    };
+    const token = await AsyncStorage.getItem(TOKEN_KEY);
+    if (token) {
+      try {
+        const { data } = await mobileApi.createCashEntry(payload);
+        if (data?.entry) created = data.entry;
+      } catch {
+        // save locally if offline
+      }
+    }
+    const next = [created, ...(cashEntries || [])];
+    await AsyncStorage.setItem(CASH_KEY, JSON.stringify(next));
+    set({ cashEntries: next });
+    return created;
+  },
+
+  async deleteCashEntry(id) {
+    const { cashEntries } = get();
+    const token = await AsyncStorage.getItem(TOKEN_KEY);
+    if (token && !String(id).startsWith('cash-')) {
+      await mobileApi.deleteCashEntry(id).catch(() => {});
+    }
+    const next = (cashEntries || []).filter((e) => e._id !== id);
+    await AsyncStorage.setItem(CASH_KEY, JSON.stringify(next));
+    set({ cashEntries: next });
   },
 
   async saveProduct(product) {

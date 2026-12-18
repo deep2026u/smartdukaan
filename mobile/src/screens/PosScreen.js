@@ -7,6 +7,7 @@ import {
   FlatList,
   ScrollView,
   Modal,
+  Image,
   StyleSheet,
   Linking,
   Alert,
@@ -338,7 +339,14 @@ export default function PosScreen() {
                 </View>
               )}
               <View style={styles.prodTop}>
-                <Text style={styles.emoji}>{item.emoji || '📦'}</Text>
+                {item.imageUrl ? (
+                  <Image
+                    source={{ uri: item.imageUrl }}
+                    style={{ width: 38, height: 38, borderRadius: 10, backgroundColor: '#f1f5f9' }}
+                  />
+                ) : (
+                  <Text style={styles.emoji}>{item.emoji || '📦'}</Text>
+                )}
                 <Text style={styles.stockText}>
                   {item.stock} {item.unit}
                 </Text>
@@ -621,6 +629,70 @@ export default function PosScreen() {
                 </View>
               </View>
             ))}
+
+            {/* Quick Carry Bag Charge (₹5 / ₹10) */}
+            <View
+              style={{
+                flexDirection: 'row',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                backgroundColor: '#f8fafc',
+                borderWidth: 1,
+                borderColor: '#e2e8f0',
+                borderRadius: 12,
+                paddingHorizontal: 12,
+                paddingVertical: 10,
+                marginTop: 12,
+              }}
+            >
+              <Text style={{ fontSize: 13, fontWeight: '700', color: '#0f172a' }}>
+                🛍️ Add Carry Bag
+              </Text>
+              <View style={{ flexDirection: 'row', gap: 8 }}>
+                {[5, 10].map((bagPrice) => (
+                  <TouchableOpacity
+                    key={bagPrice}
+                    onPress={() => {
+                      const bagId = `carry-bag-${bagPrice}`;
+                      setCart((prev) => {
+                        const exists = prev.find((i) => i.lineId === bagId);
+                        if (exists) {
+                          return prev.map((i) => (i.lineId === bagId ? { ...i, qty: i.qty + 1 } : i));
+                        }
+                        return [
+                          ...prev,
+                          {
+                            lineId: bagId,
+                            productId: bagId,
+                            name: `Carry Bag (₹${bagPrice})`,
+                            unit: 'bag',
+                            isLoose: false,
+                            isManual: true,
+                            qty: 1,
+                            weightGrams: 0,
+                            sellingPrice: bagPrice,
+                            gstPercent: 0,
+                            emoji: '🛍️',
+                          },
+                        ];
+                      });
+                    }}
+                    style={{
+                      backgroundColor: '#f0fdfa',
+                      borderWidth: 1,
+                      borderColor: '#99f6e4',
+                      paddingHorizontal: 12,
+                      paddingVertical: 6,
+                      borderRadius: 10,
+                    }}
+                  >
+                    <Text style={{ fontSize: 12, fontWeight: '800', color: '#0f766e' }}>
+                      + ₹{bagPrice}
+                    </Text>
+                  </TouchableOpacity>
+                ))}
+              </View>
+            </View>
 
             {/* Customer Details */}
             <View style={{ marginTop: 16, gap: 8 }}>

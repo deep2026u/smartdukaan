@@ -10,7 +10,7 @@ export async function lookupExternalBarcode(barcode) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 4500);
     const res = await fetch(
-      `https://world.openfoodfacts.org/api/v2/product/${encodeURIComponent(clean)}.json?fields=product_name,brands,quantity,categories_tags`,
+      `https://world.openfoodfacts.org/api/v2/product/${encodeURIComponent(clean)}.json?fields=product_name,brands,quantity,categories_tags,image_front_small_url,image_front_url,image_url`,
       { signal: controller.signal }
     );
     clearTimeout(timer);
@@ -42,6 +42,7 @@ export async function lookupExternalBarcode(barcode) {
       category,
       barcode: clean,
       unit: 'packet',
+      imageUrl: p.image_front_small_url || p.image_front_url || p.image_url || '',
     };
   } catch {
     return null;

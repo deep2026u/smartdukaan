@@ -8,6 +8,7 @@ import {
   Trash2,
   AlertTriangle,
   Package,
+  Camera,
 } from 'lucide-react';
 import { db } from '../services/db';
 import { productApi } from '../services/api';
@@ -17,6 +18,7 @@ import { t } from '../utils/i18n';
 import { showToast } from '../store/uiSlice';
 import ProductFormModal from '../components/products/ProductFormModal';
 import CsvImportModal from '../components/products/CsvImportModal';
+import ScanPageImportModal from '../components/products/ScanPageImportModal';
 
 export default function ProductsPage() {
   const dispatch = useDispatch();
@@ -30,6 +32,7 @@ export default function ProductsPage() {
   const [formOpen, setFormOpen] = useState(false);
   const [editingProduct, setEditingProduct] = useState(null);
   const [csvOpen, setCsvOpen] = useState(false);
+  const [scanPageOpen, setScanPageOpen] = useState(false);
 
   async function loadProducts() {
     const all = await db.products.toArray();
@@ -118,7 +121,15 @@ export default function ProductsPage() {
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
+          <button
+            type="button"
+            onClick={() => setScanPageOpen(true)}
+            className="flex items-center gap-1.5 rounded-2xl border border-teal-200 bg-teal-50 px-4 py-2.5 text-xs font-bold text-teal-700 shadow-sm hover:bg-teal-100 dark:border-teal-800 dark:bg-teal-950/40 dark:text-teal-300"
+          >
+            <Camera className="h-4 w-4" />
+            Scan Page
+          </button>
           <button
             type="button"
             onClick={() => setCsvOpen(true)}
@@ -189,9 +200,17 @@ export default function ProductsPage() {
             >
               <div className="flex items-start justify-between gap-3">
                 <div className="flex items-start gap-3 min-w-0">
-                  <span className="flex h-11 w-11 items-center justify-center rounded-xl bg-slate-50 text-2xl shrink-0 dark:bg-slate-800">
-                    {p.emoji || '📦'}
-                  </span>
+                  {p.imageUrl ? (
+                    <img
+                      src={p.imageUrl}
+                      alt={p.name}
+                      className="h-11 w-11 rounded-xl object-cover shrink-0 border border-slate-100 dark:border-slate-800"
+                    />
+                  ) : (
+                    <span className="flex h-11 w-11 items-center justify-center rounded-xl bg-slate-50 text-2xl shrink-0 dark:bg-slate-800">
+                      {p.emoji || '📦'}
+                    </span>
+                  )}
                   <div className="min-w-0">
                     <h3 className="text-sm font-bold text-slate-900 dark:text-white truncate">
                       {lang === 'hi' ? p.nameHi || p.name : p.name}
@@ -260,6 +279,12 @@ export default function ProductsPage() {
       <CsvImportModal
         isOpen={csvOpen}
         onClose={() => setCsvOpen(false)}
+        onImport={handleBulkImport}
+      />
+
+      <ScanPageImportModal
+        isOpen={scanPageOpen}
+        onClose={() => setScanPageOpen(false)}
         onImport={handleBulkImport}
       />
     </div>

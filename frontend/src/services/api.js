@@ -68,3 +68,9 @@ export const inventoryApi = {
   listMovements: () => api.get('/inventory/movements'),
   adjustStock: (payload) => api.post('/inventory/adjust', payload),
 };
+
+export const cashApi = {
+  list: () => api.get('/cash'),
+  create: (payload) => api.post('/cash', payload),
+  remove: (id) => api.delete(`/cash/${id}`),
+};

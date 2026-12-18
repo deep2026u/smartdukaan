@@ -31,4 +31,11 @@ export const mobileApi = {
   listCustomers: () => api.get('/customers'),
   createCustomer: (payload) => api.post('/customers', payload),
   collectUdhaar: (id, payload) => api.post(`/customers/${id}/udhaar-payment`, payload),
+  listSuppliers: () => api.get('/inventory/suppliers'),
+  createSupplier: (payload) => api.post('/inventory/suppliers', payload),
+  listMovements: () => api.get('/inventory/movements'),
+  adjustStock: (payload) => api.post('/inventory/adjust', payload),
+  listCashEntries: () => api.get('/cash'),
+  createCashEntry: (payload) => api.post('/cash', payload),
+  deleteCashEntry: (id) => api.delete(`/cash/${id}`),
 };

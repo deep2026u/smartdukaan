@@ -238,9 +238,6 @@ export default function SetupWizardPage() {
                 <p><span className="font-semibold">GSTIN:</span> {form.gstin || 'Unregistered / Exempt'}</p>
                 <p><span className="font-semibold">UPI ID:</span> {form.upiId || 'Not set'}</p>
                 <p><span className="font-semibold">POS Language:</span> {form.lang === 'hi' ? 'हिन्दी (Hindi)' : 'English'}</p>
-                <p className="flex items-center gap-1 text-teal-600 font-semibold pt-1">
-                  <Sparkles className="h-3.5 w-3.5" /> Offline-first billing enabled
-                </p>
               </div>
             </div>
           )}

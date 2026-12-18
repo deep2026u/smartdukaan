@@ -7,12 +7,14 @@ import {
   Package,
   BookOpen,
   ReceiptText,
+  Boxes,
 } from 'lucide-react-native';
 import { useAppStore } from '../store/useAppStore';
 import LoginScreen from '../screens/LoginScreen';
 import DashboardScreen from '../screens/DashboardScreen';
 import PosScreen from '../screens/PosScreen';
 import ProductsScreen from '../screens/ProductsScreen';
+import StockScreen from '../screens/StockScreen';
 import CustomersScreen from '../screens/CustomersScreen';
 import BillsScreen from '../screens/BillsScreen';
 
@@ -70,6 +72,13 @@ export default function AppNavigator() {
           component={ProductsScreen}
           options={{
             tabBarIcon: ({ color, size }) => <Package color={color} size={size} />,
+          }}
+        />
+        <Tab.Screen
+          name="Stock"
+          component={StockScreen}
+          options={{
+            tabBarIcon: ({ color, size }) => <Boxes color={color} size={size} />,
           }}
         />
         <Tab.Screen

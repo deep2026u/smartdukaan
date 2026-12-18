@@ -17,9 +17,13 @@ import {
   Monitor,
   Clock,
   RefreshCw,
-  CheckCircle2,
+  Plus,
+  Trash2,
+  X,
+  CalendarDays,
 } from 'lucide-react';
 import { db, pullLatestFromCloud } from '../services/db';
+import { staffApi, cashApi } from '../services/api';
 import { PRODUCT_CATEGORIES } from '../utils/demoData';
 import { formatDateTime, formatINR } from '../utils/formatters';
 
@@ -28,14 +32,33 @@ export default function DashboardPage() {
   const [products, setProducts] = useState([]);
   const [customers, setCustomers] = useState([]);
   const [udhaarTxns, setUdhaarTxns] = useState([]);
+  const [cashEntries, setCashEntries] = useState(() => {
+    try {
+      return JSON.parse(localStorage.getItem('sd_cash_entries') || '[]');
+    } catch {
+      return [];
+    }
+  });
+  const [cashForm, setCashForm] = useState({ type: 'out', category: 'expense', amount: '', note: '' });
+  const [cashModalOpen, setCashModalOpen] = useState(false);
+  const [savingCash, setSavingCash] = useState(false);
+  const [staffCounters, setStaffCounters] = useState([]);
   const [selectedCounter, setSelectedCounter] = useState('all');
   const [refreshing, setRefreshing] = useState(false);
 
   async function loadDashboard() {
     setRefreshing(true);
     try {
+      let staffRes = null;
+      let cashRes = null;
       if (navigator.onLine && localStorage.getItem('sd_token')) {
-        await pullLatestFromCloud().catch(() => {});
+        const [, sRes, cRes] = await Promise.all([
+          pullLatestFromCloud().catch(() => {}),
+          staffApi.list().catch(() => null),
+          cashApi.list().catch(() => null),
+        ]);
+        staffRes = sRes;
+        cashRes = cRes;
       }
       const [b, p, c, u] = await Promise.all([
         db.bills.toArray(),
@@ -47,9 +70,59 @@ export default function DashboardPage() {
       setProducts(p);
       setCustomers(c);
       setUdhaarTxns(u);
+      if (cashRes?.data?.entries) {
+        setCashEntries(cashRes.data.entries);
+        localStorage.setItem('sd_cash_entries', JSON.stringify(cashRes.data.entries));
+      }
+      if (staffRes?.data?.staff) {
+        const codes = staffRes.data.staff
+          .map((s) => String(s.assignedCounter || '').trim().toUpperCase())
+          .filter(Boolean);
+        setStaffCounters(codes);
+      }
     } finally {
       setRefreshing(false);
     }
+  }
+
+  async function handleAddCashEntry(e) {
+    e.preventDefault();
+    const num = Number(cashForm.amount);
+    if (!num || num <= 0) return;
+    setSavingCash(true);
+    try {
+      const payload = {
+        type: cashForm.type,
+        category: cashForm.type === 'opening' ? 'opening_float' : cashForm.type === 'in' ? 'other_in' : 'expense',
+        amount: num,
+        note: cashForm.note.trim(),
+        counterCode: selectedCounter === 'all' ? 'OWNER' : selectedCounter,
+      };
+      let created = {
+        _id: `cash-${Date.now()}`,
+        ...payload,
+        createdAt: new Date().toISOString(),
+      };
+      if (navigator.onLine && localStorage.getItem('sd_token')) {
+        const { data } = await cashApi.create(payload);
+        if (data?.entry) created = data.entry;
+      }
+      const next = [created, ...cashEntries];
+      setCashEntries(next);
+      localStorage.setItem('sd_cash_entries', JSON.stringify(next));
+      setCashForm({ type: 'out', category: 'expense', amount: '', note: '' });
+    } finally {
+      setSavingCash(false);
+    }
+  }
+
+  async function handleDeleteCashEntry(id) {
+    if (navigator.onLine && localStorage.getItem('sd_token') && !String(id).startsWith('cash-')) {
+      await cashApi.remove(id).catch(() => {});
+    }
+    const next = cashEntries.filter((c) => c._id !== id);
+    setCashEntries(next);
+    localStorage.setItem('sd_cash_entries', JSON.stringify(next));
   }
 
   useEffect(() => {
@@ -57,31 +130,41 @@ export default function DashboardPage() {
   }, []);
 
   const counterList = useMemo(() => {
-    const set = new Set(['OWNER', 'C1', 'C2']);
+    const set = new Set(['OWNER', ...staffCounters]);
     for (const b of bills) {
-      const code = b.counterCode || b.invoiceNumber?.split('-')[1] || 'C1';
-      set.add(code);
+      const code = b.counterCode || b.invoiceNumber?.split('-')[1];
+      if (code) set.add(code);
     }
     return Array.from(set);
-  }, [bills]);
+  }, [bills, staffCounters]);
 
   const counterBreakdown = useMemo(() => {
     const map = new Map();
     for (const code of counterList) {
-      map.set(code, { code, bills: 0, sales: 0, cash: 0, upi: 0 });
+      map.set(code, { code, bills: 0, sales: 0, cash: 0, upi: 0, cashIn: 0, cashOut: 0, netCash: 0 });
     }
     for (const b of bills) {
       if (b.status === 'returned' || b.status === 'cancelled') continue;
       const code = b.counterCode || b.invoiceNumber?.split('-')[1] || 'C1';
-      const prev = map.get(code) || { code, bills: 0, sales: 0, cash: 0, upi: 0 };
+      const prev = map.get(code) || { code, bills: 0, sales: 0, cash: 0, upi: 0, cashIn: 0, cashOut: 0, netCash: 0 };
       prev.bills += 1;
       prev.sales += Number(b.grandTotal || 0);
       prev.cash += Number(b.payment?.cashAmount || 0);
       prev.upi += Number(b.payment?.upiAmount || 0);
       map.set(code, prev);
     }
-    return Array.from(map.values());
-  }, [bills, counterList]);
+    for (const ce of cashEntries) {
+      const code = ce.counterCode || 'OWNER';
+      const prev = map.get(code) || { code, bills: 0, sales: 0, cash: 0, upi: 0, cashIn: 0, cashOut: 0, netCash: 0 };
+      if (ce.type === 'out') prev.cashOut += Number(ce.amount || 0);
+      else prev.cashIn += Number(ce.amount || 0);
+      map.set(code, prev);
+    }
+    return Array.from(map.values()).map((c) => ({
+      ...c,
+      netCash: Math.round((c.cash + c.cashIn - c.cashOut) * 100) / 100,
+    }));
+  }, [bills, counterList, cashEntries]);
 
   const analytics = useMemo(() => {
     const activeBills = bills.filter((b) => {
@@ -113,6 +196,17 @@ export default function DashboardPage() {
 
     const cashTotal =
       activeBills.reduce((s, b) => s + (b.payment?.cashAmount || 0), 0) + udhaarCashCollected;
+    const scopedCashEntries =
+      selectedCounter === 'all'
+        ? cashEntries
+        : cashEntries.filter((e) => (e.counterCode || 'OWNER') === selectedCounter);
+    const cashIn = scopedCashEntries
+      .filter((e) => e.type === 'in' || e.type === 'opening')
+      .reduce((s, e) => s + Number(e.amount || 0), 0);
+    const cashOut = scopedCashEntries
+      .filter((e) => e.type === 'out')
+      .reduce((s, e) => s + Number(e.amount || 0), 0);
+    const netCashInDrawer = Math.round((cashTotal + cashIn - cashOut) * 100) / 100;
     const upiTotal =
       activeBills.reduce((s, b) => s + (b.payment?.upiAmount || 0), 0) + udhaarUpiCollected;
     const cardTotal = activeBills.reduce((s, b) => s + (b.payment?.cardAmount || 0), 0);
@@ -122,7 +216,11 @@ export default function DashboardPage() {
       0
     );
 
-    const productMap = new Map(products.map((p) => [p.id, p]));
+    const productMap = new Map();
+    for (const p of products) {
+      if (p.id) productMap.set(p.id, p);
+      if (p._id) productMap.set(p._id, p);
+    }
     let estProfit = 0;
     const itemStats = new Map();
     const catRevenue = new Map();
@@ -130,7 +228,10 @@ export default function DashboardPage() {
     for (const bill of activeBills) {
       for (const item of bill.items || []) {
         const prod = productMap.get(item.productId);
-        const unitCost = prod ? Number(prod.purchasePrice || 0) : item.sellingPrice * 0.82;
+        const unitCost =
+          prod && Number(prod.purchasePrice) > 0
+            ? Number(prod.purchasePrice)
+            : Number(item.sellingPrice || 0) * 0.85;
         const qtyEquivalent = item.isLoose ? (item.weightGrams || 0) / 1000 : item.qty || 0;
         estProfit += (item.lineTotal || 0) - unitCost * qtyEquivalent;
 
@@ -182,6 +283,53 @@ export default function DashboardPage() {
       .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))
       .slice(0, 5);
 
+    // Day-by-day Sales & Profit History
+    const dayMap = new Map();
+    for (const bill of activeBills) {
+      const iso = (bill.createdAt || '').slice(0, 10);
+      if (!iso) continue;
+      const entry = dayMap.get(iso) || {
+        date: iso,
+        bills: 0,
+        sales: 0,
+        grossProfit: 0,
+        expenses: 0,
+      };
+      entry.bills += 1;
+      entry.sales += Number(bill.grandTotal || 0);
+      for (const item of bill.items || []) {
+        const prod = productMap.get(item.productId);
+        const unitCost = prod ? Number(prod.purchasePrice || 0) : Number(item.sellingPrice || 0) * 0.82;
+        const qtyEq = item.isLoose ? Number(item.weightGrams || 0) / 1000 : Number(item.qty || 0);
+        entry.grossProfit += Number(item.lineTotal || 0) - unitCost * qtyEq;
+      }
+      dayMap.set(iso, entry);
+    }
+    for (const ce of scopedCashEntries) {
+      if (ce.type !== 'out') continue;
+      const iso = (ce.entryDate || ce.createdAt || '').slice(0, 10);
+      if (!iso) continue;
+      const entry = dayMap.get(iso) || {
+        date: iso,
+        bills: 0,
+        sales: 0,
+        grossProfit: 0,
+        expenses: 0,
+      };
+      entry.expenses += Number(ce.amount || 0);
+      dayMap.set(iso, entry);
+    }
+    const dailyHistory = Array.from(dayMap.values())
+      .sort((a, b) => b.date.localeCompare(a.date))
+      .slice(0, 15)
+      .map((d) => ({
+        ...d,
+        sales: Math.round(d.sales * 100) / 100,
+        grossProfit: Math.max(0, Math.round(d.grossProfit * 100) / 100),
+        expenses: Math.round(d.expenses * 100) / 100,
+        netProfit: Math.round((Math.max(0, d.grossProfit) - d.expenses) * 100) / 100,
+      }));
+
     return {
       todaySales,
       todayBillCount: todayBills.length,
@@ -190,6 +338,9 @@ export default function DashboardPage() {
       totalGst,
       estProfit: Math.max(0, Math.round(estProfit)),
       cashTotal,
+      cashIn,
+      cashOut,
+      netCashInDrawer,
       upiTotal,
       cardTotal,
       udhaarBillTotal,
@@ -203,8 +354,9 @@ export default function DashboardPage() {
       maxDaySales,
       weekTotal,
       recentBills,
+      dailyHistory,
     };
-  }, [bills, products, customers, udhaarTxns, selectedCounter]);
+  }, [bills, products, customers, udhaarTxns, cashEntries, selectedCounter]);
 
   function handleExportCsv() {
     const header = 'InvoiceNo,Counter,Date,Customer,PaymentMode,Subtotal,Discount,GST,GrandTotal,Status\n';
@@ -263,10 +415,14 @@ export default function DashboardPage() {
         </div>
 
         <div className="flex items-center gap-2 flex-wrap">
-          <span className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-50 border border-emerald-200 px-3 py-2 text-[11px] font-bold text-emerald-700 dark:bg-emerald-950/40 dark:border-emerald-900 dark:text-emerald-300">
-            <CheckCircle2 className="h-3.5 w-3.5" />
-            Offline Billing Ready
-          </span>
+          <button
+            type="button"
+            onClick={() => setCashModalOpen(true)}
+            className="flex items-center gap-1.5 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2 text-xs font-bold text-amber-800 shadow-xs hover:bg-amber-100 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-300"
+          >
+            <Wallet className="h-3.5 w-3.5" />
+            Cash &amp; Expenses
+          </button>
           <button
             type="button"
             onClick={loadDashboard}
@@ -284,13 +440,6 @@ export default function DashboardPage() {
             <Download className="h-4 w-4 text-teal-600" />
             Export CSV
           </button>
-          <Link
-            to="/products"
-            className="flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-bold text-slate-700 shadow-xs hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
-          >
-            <PackagePlus className="h-4 w-4 text-teal-600" />
-            Products
-          </Link>
           <Link
             to="/pos"
             className="flex items-center gap-1.5 rounded-xl bg-teal-600 px-4 py-2 text-xs font-bold text-white shadow-sm hover:bg-teal-700 transition"
@@ -493,24 +642,39 @@ export default function DashboardPage() {
               <Wallet className="h-4 w-4 text-teal-600" />
               Payment Mode Split
             </h2>
+            <button
+              type="button"
+              onClick={() => setCashModalOpen(true)}
+              className="text-[11px] font-bold text-teal-600 hover:underline"
+            >
+              Manage Expenses →
+            </button>
           </div>
 
           <div className="h-2.5 w-full rounded-full bg-slate-100 overflow-hidden flex dark:bg-slate-800">
             <div
               className="bg-emerald-500 h-full"
-              style={{ width: `${(analytics.cashTotal / analytics.payDenominator) * 100}%` }}
+              style={{
+                width: `${(Math.max(0, analytics.netCashInDrawer) / Math.max(1, Math.max(0, analytics.netCashInDrawer) + analytics.upiTotal + analytics.cardTotal + analytics.udhaarBillTotal)) * 100}%`,
+              }}
             />
             <div
               className="bg-teal-600 h-full"
-              style={{ width: `${(analytics.upiTotal / analytics.payDenominator) * 100}%` }}
+              style={{
+                width: `${(analytics.upiTotal / Math.max(1, Math.max(0, analytics.netCashInDrawer) + analytics.upiTotal + analytics.cardTotal + analytics.udhaarBillTotal)) * 100}%`,
+              }}
             />
             <div
               className="bg-indigo-500 h-full"
-              style={{ width: `${(analytics.cardTotal / analytics.payDenominator) * 100}%` }}
+              style={{
+                width: `${(analytics.cardTotal / Math.max(1, Math.max(0, analytics.netCashInDrawer) + analytics.upiTotal + analytics.cardTotal + analytics.udhaarBillTotal)) * 100}%`,
+              }}
             />
             <div
               className="bg-amber-500 h-full"
-              style={{ width: `${(analytics.udhaarBillTotal / analytics.payDenominator) * 100}%` }}
+              style={{
+                width: `${(analytics.udhaarBillTotal / Math.max(1, Math.max(0, analytics.netCashInDrawer) + analytics.upiTotal + analytics.cardTotal + analytics.udhaarBillTotal)) * 100}%`,
+              }}
             />
           </div>
 
@@ -521,7 +685,7 @@ export default function DashboardPage() {
                 Cash in Drawer
               </span>
               <span className="text-sm font-extrabold text-slate-900 dark:text-white">
-                {formatINR(analytics.cashTotal)}
+                {formatINR(analytics.netCashInDrawer)}
               </span>
             </div>
             <div className="flex items-center justify-between rounded-xl bg-slate-50 p-3 dark:bg-slate-800/60">
@@ -557,21 +721,30 @@ export default function DashboardPage() {
             Manage All Bills →
           </Link>
         </div>
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+        <div
+          className={`grid gap-3 ${
+            counterBreakdown.length === 1
+              ? 'grid-cols-1'
+              : counterBreakdown.length === 2
+                ? 'grid-cols-1 sm:grid-cols-2'
+                : 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3'
+          }`}
+        >
           {counterBreakdown.map((c) => {
             const active = selectedCounter === c.code;
+            const netCollection = Math.round((c.netCash + c.upi) * 100) / 100;
             return (
               <button
                 key={c.code}
                 type="button"
                 onClick={() => setSelectedCounter(active ? 'all' : c.code)}
-                className={`text-left rounded-2xl border p-4 space-y-1.5 transition ${
+                className={`text-left rounded-2xl border p-4 transition ${
                   active
                     ? 'border-teal-500 bg-teal-50/50 ring-1 ring-teal-500/30 dark:bg-teal-950/30'
                     : 'border-slate-100 bg-slate-50/80 hover:border-teal-300 dark:border-slate-800 dark:bg-slate-800/60'
                 }`}
               >
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between mb-3">
                   <span
                     className={`rounded-lg px-2.5 py-0.5 text-xs font-extrabold text-white ${
                       c.code === 'OWNER' ? 'bg-slate-900 dark:bg-teal-700' : 'bg-teal-600'
@@ -581,13 +754,53 @@ export default function DashboardPage() {
                   </span>
                   <span className="text-xs font-semibold text-slate-500">{c.bills} bills</span>
                 </div>
-                <p className="text-xl font-extrabold text-slate-900 dark:text-white">
-                  {formatINR(c.sales)}
-                </p>
-                <p className="text-[11px] text-slate-500">
-                  Cash: <strong>{formatINR(c.cash)}</strong> • UPI:{' '}
-                  <strong className="text-teal-600">{formatINR(c.upi)}</strong>
-                </p>
+
+                {counterBreakdown.length === 1 ? (
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                    <div className="rounded-xl bg-white p-3 border border-slate-100 dark:bg-slate-900 dark:border-slate-800">
+                      <p className="text-[11px] font-semibold text-slate-500">Gross Sales</p>
+                      <p className="text-lg font-extrabold text-slate-900 dark:text-white mt-0.5">
+                        {formatINR(c.sales)}
+                      </p>
+                    </div>
+                    <div className="rounded-xl bg-white p-3 border border-slate-100 dark:bg-slate-900 dark:border-slate-800">
+                      <p className="text-[11px] font-semibold text-slate-500">Net Cash</p>
+                      <p className="text-lg font-extrabold text-emerald-600 mt-0.5">
+                        {formatINR(c.netCash)}
+                      </p>
+                    </div>
+                    <div className="rounded-xl bg-white p-3 border border-slate-100 dark:bg-slate-900 dark:border-slate-800">
+                      <p className="text-[11px] font-semibold text-slate-500">UPI</p>
+                      <p className="text-lg font-extrabold text-teal-600 mt-0.5">
+                        {formatINR(c.upi)}
+                      </p>
+                    </div>
+                    <div className="rounded-xl bg-white p-3 border border-slate-100 dark:bg-slate-900 dark:border-slate-800">
+                      <p className="text-[11px] font-semibold text-slate-500">Expenses / Out</p>
+                      <p className="text-lg font-extrabold text-rose-600 mt-0.5">
+                        -{formatINR(c.cashOut)}
+                      </p>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="space-y-1.5">
+                    <div className="flex items-baseline justify-between">
+                      <p className="text-xl font-extrabold text-slate-900 dark:text-white">
+                        {formatINR(netCollection)}
+                      </p>
+                      <span className="text-[11px] font-semibold text-slate-400">
+                        Sales: {formatINR(c.sales)}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-500">
+                      Net Cash: <strong>{formatINR(c.netCash)}</strong> • UPI:{' '}
+                      <strong className="text-teal-600">{formatINR(c.upi)}</strong>
+                      {c.cashOut > 0 ? (
+                        <span className="text-rose-600"> • Exp: -{formatINR(c.cashOut)}</span>
+                      ) : null}
+                    </p>
+                  </div>
+                )}
               </button>
             );
           })}
@@ -754,6 +967,119 @@ export default function DashboardPage() {
           </div>
         </div>
       </div>
+
+      {/* Cash Drawer & Shop Expenses Modal */}
+      {cashModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4">
+          <div className="w-full max-w-lg rounded-3xl border border-slate-200 bg-white p-5 shadow-2xl dark:border-slate-800 dark:bg-slate-900 space-y-4 max-h-[90vh] overflow-y-auto">
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="text-base font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
+                  <Wallet className="h-4 w-4 text-teal-600" />
+                  Cash Drawer &amp; Shop Expenses
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Net Cash in Drawer: <strong className="text-emerald-600">{formatINR(analytics.netCashInDrawer)}</strong>
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCashModalOpen(false)}
+                className="rounded-xl p-1.5 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-3 gap-2 text-xs">
+              <div className="rounded-xl bg-slate-50 p-2.5 dark:bg-slate-800">
+                <p className="text-[10px] text-slate-500">Cash Sales</p>
+                <p className="font-extrabold text-slate-900 dark:text-white">{formatINR(analytics.cashTotal)}</p>
+              </div>
+              <div className="rounded-xl bg-emerald-50 p-2.5 dark:bg-emerald-950/40">
+                <p className="text-[10px] text-emerald-700 dark:text-emerald-300">+ Cash In/Float</p>
+                <p className="font-extrabold text-emerald-700 dark:text-emerald-300">{formatINR(analytics.cashIn)}</p>
+              </div>
+              <div className="rounded-xl bg-rose-50 p-2.5 dark:bg-rose-950/40">
+                <p className="text-[10px] text-rose-700 dark:text-rose-300">- Expenses</p>
+                <p className="font-extrabold text-rose-600">{formatINR(analytics.cashOut)}</p>
+              </div>
+            </div>
+
+            <form onSubmit={handleAddCashEntry} className="space-y-2.5">
+              <div className="grid grid-cols-2 gap-2.5">
+                <select
+                  value={cashForm.type}
+                  onChange={(e) => setCashForm({ ...cashForm, type: e.target.value })}
+                  className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs font-bold dark:border-slate-700 dark:bg-slate-800"
+                >
+                  <option value="out">Expense / Cash Out (-)</option>
+                  <option value="in">Cash In (+)</option>
+                  <option value="opening">Opening Float (+)</option>
+                </select>
+                <input
+                  type="number"
+                  min="1"
+                  required
+                  value={cashForm.amount}
+                  onChange={(e) => setCashForm({ ...cashForm, amount: e.target.value })}
+                  placeholder="Amount (₹) *"
+                  className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs font-semibold dark:border-slate-700 dark:bg-slate-800"
+                />
+              </div>
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  value={cashForm.note}
+                  onChange={(e) => setCashForm({ ...cashForm, note: e.target.value })}
+                  placeholder="Note (e.g. Electricity, Tea, Supplier)"
+                  className="flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs dark:border-slate-700 dark:bg-slate-800"
+                />
+                <button
+                  type="submit"
+                  disabled={savingCash}
+                  className="inline-flex items-center gap-1 rounded-xl bg-teal-600 px-4 py-2.5 text-xs font-bold text-white hover:bg-teal-700 disabled:opacity-50"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  Save
+                </button>
+              </div>
+            </form>
+
+            {cashEntries.length > 0 && (
+              <div className="space-y-2 max-h-52 overflow-y-auto pr-1">
+                <p className="text-[11px] font-bold text-slate-400 uppercase">Recent Cash Entries</p>
+                {cashEntries.slice(0, 12).map((ce) => (
+                  <div
+                    key={ce._id}
+                    className="flex items-center justify-between rounded-xl border border-slate-100 bg-slate-50/70 px-3 py-2 text-xs dark:border-slate-800 dark:bg-slate-800/40"
+                  >
+                    <div className="min-w-0 pr-2">
+                      <p className="font-bold text-slate-800 dark:text-slate-100 truncate">
+                        {ce.note || (ce.type === 'out' ? 'Shop Expense' : ce.type === 'opening' ? 'Opening Float' : 'Cash In')}
+                      </p>
+                      <p className="text-[10px] text-slate-400">{formatDateTime(ce.createdAt)}</p>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <span className={`font-extrabold ${ce.type === 'out' ? 'text-rose-600' : 'text-emerald-600'}`}>
+                        {ce.type === 'out' ? '-' : '+'}
+                        {formatINR(ce.amount)}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteCashEntry(ce._id)}
+                        className="text-slate-400 hover:text-rose-600"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

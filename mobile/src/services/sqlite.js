@@ -26,7 +26,8 @@ export async function getDb() {
       lowStockThreshold REAL DEFAULT 10,
       unit TEXT DEFAULT 'packet',
       isLoose INTEGER DEFAULT 0,
-      emoji TEXT DEFAULT '📦'
+      emoji TEXT DEFAULT '📦',
+      imageUrl TEXT DEFAULT ''
     );
     CREATE INDEX IF NOT EXISTS idx_products_barcode ON products(barcode);
     CREATE INDEX IF NOT EXISTS idx_products_sku ON products(sku);
@@ -81,6 +82,9 @@ export async function getDb() {
   } catch {}
   try {
     await dbInstance.execAsync('ALTER TABLE products ADD COLUMN hsnCode TEXT DEFAULT ""');
+  } catch {}
+  try {
+    await dbInstance.execAsync('ALTER TABLE products ADD COLUMN imageUrl TEXT DEFAULT ""');
   } catch {}
   return dbInstance;
 }
@@ -170,8 +174,8 @@ export const sqliteDb = {
     const db = await getDb();
     await db.runAsync(
       `INSERT OR REPLACE INTO products
-       (id, _id, name, nameHi, sku, barcode, category, purchasePrice, sellingPrice, mrp, gstPercent, hsnCode, stock, lowStockThreshold, unit, isLoose, emoji)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       (id, _id, name, nameHi, sku, barcode, category, purchasePrice, sellingPrice, mrp, gstPercent, hsnCode, stock, lowStockThreshold, unit, isLoose, emoji, imageUrl)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         p.id,
         p._id || null,
@@ -190,6 +194,7 @@ export const sqliteDb = {
         p.unit || 'packet',
         p.isLoose ? 1 : 0,
         p.emoji || '📦',
+        p.imageUrl || '',
       ]
     );
   },
@@ -201,8 +206,8 @@ export const sqliteDb = {
       for (const p of products) {
         await db.runAsync(
           `INSERT OR REPLACE INTO products
-           (id, _id, name, nameHi, sku, barcode, category, purchasePrice, sellingPrice, mrp, gstPercent, hsnCode, stock, lowStockThreshold, unit, isLoose, emoji)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           (id, _id, name, nameHi, sku, barcode, category, purchasePrice, sellingPrice, mrp, gstPercent, hsnCode, stock, lowStockThreshold, unit, isLoose, emoji, imageUrl)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           [
             p.id,
             p._id || null,
@@ -221,6 +226,7 @@ export const sqliteDb = {
             p.unit || 'packet',
             p.isLoose ? 1 : 0,
             p.emoji || '📦',
+            p.imageUrl || '',
           ]
         );
       }

@@ -76,7 +76,8 @@ function parseCsvRows(rawText) {
   };
 
   const firstCols = splitLine(lines[0]).map((c) => c.toLowerCase());
-  const hasHeader = firstCols.includes('name') || firstCols.includes('sellingprice');
+  const isCsv = lines.some((l) => l.includes(','));
+  const hasHeader = isCsv && (firstCols.includes('name') || firstCols.includes('sellingprice'));
   const headers = hasHeader
     ? splitLine(lines[0]).map((h) => h.trim())
     : ['name', 'sellingPrice', 'stock', 'barcode'];
@@ -84,6 +85,43 @@ function parseCsvRows(rawText) {
 
   const parsed = [];
   for (let i = startIdx; i < lines.length; i += 1) {
+    if (!isCsv) {
+      // Plain bill/price-list line format: e.g. "1. Tata Salt 1kg 50 28"
+      const line = lines[i];
+      const barcodeMatch = line.match(/\b\d{8,14}\b/);
+      const barcode = barcodeMatch ? barcodeMatch[0] : '';
+      const cleaned = (barcode ? line.replace(barcode, ' ') : line).replace(/^\d{1,3}[.)\-:]\s+/, '').trim();
+      const nums = [...cleaned.matchAll(/(?:₹|rs\.?\s*)?(\d+(?:\.\d{1,2})?)/gi)]
+        .map((m) => Number(m[1]))
+        .filter((n) => n > 0 && n < 100000);
+      const name = cleaned
+        .replace(/(?:₹|rs\.?)\s*\d+(?:\.\d{1,2})?/gi, ' ')
+        .replace(/\s+\d+(?:\.\d{1,2})?(?:\s+\d+(?:\.\d{1,2})?)*\s*$/, '')
+        .trim();
+      if (!name || nums.length === 0) continue;
+      const sellingPrice = nums[nums.length - 1];
+      const stock = nums.length >= 2 && nums[nums.length - 2] <= 500 ? nums[nums.length - 2] : 20;
+      const isLoose = /\b(loose|dal|atta|rice|sugar|chawal|besan)\b/i.test(name);
+      parsed.push({
+        name,
+        nameHi: '',
+        sku: '',
+        barcode,
+        category: isLoose ? 'loose' : 'staples',
+        purchasePrice: Math.round(sellingPrice * 0.85),
+        sellingPrice,
+        mrp: sellingPrice,
+        gstPercent: 0,
+        hsnCode: '',
+        stock,
+        lowStockThreshold: 10,
+        unit: isLoose ? 'kg' : 'packet',
+        isLoose,
+        emoji: isLoose ? '⚖️' : '📦',
+      });
+      continue;
+    }
+
     const cols = splitLine(lines[i]);
     if (!cols.length || !cols[0]) continue;
     const obj = {};

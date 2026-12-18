@@ -1,9 +1,11 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   View,
   Text,
+  TextInput,
   ScrollView,
   TouchableOpacity,
+  Modal,
   StyleSheet,
   useWindowDimensions,
 } from 'react-native';
@@ -20,6 +22,9 @@ import {
   Award,
   CheckCircle2,
   Clock,
+  Plus,
+  Trash2,
+  X,
 } from 'lucide-react-native';
 import { useAppStore } from '../store/useAppStore';
 import { formatINR } from '../utils/formatters';
@@ -35,7 +40,15 @@ export default function DashboardScreen() {
   const products = useAppStore((s) => s.products);
   const customers = useAppStore((s) => s.customers);
   const udhaarTxns = useAppStore((s) => s.udhaarTxns);
+  const cashEntries = useAppStore((s) => s.cashEntries);
+  const addCashEntry = useAppStore((s) => s.addCashEntry);
+  const deleteCashEntry = useAppStore((s) => s.deleteCashEntry);
   const logout = useAppStore((s) => s.logout);
+
+  const [cashModalOpen, setCashModalOpen] = useState(false);
+  const [cashType, setCashType] = useState('out');
+  const [cashAmount, setCashAmount] = useState('');
+  const [cashNote, setCashNote] = useState('');
 
   const stats = useMemo(() => {
     const active = bills.filter((b) => b.status !== 'returned' && b.status !== 'cancelled');
@@ -60,13 +73,20 @@ export default function DashboardScreen() {
     const udhaarTotal = active.reduce((s, b) => s + Number(b.payment?.udhaarAmount || 0), 0);
     const pendingUdhaar = customers.reduce((s, c) => s + Math.max(0, Number(c.udhaarBalance || 0)), 0);
 
-    const prodMap = new Map(products.map((p) => [p.id, p]));
+    const prodMap = new Map();
+    for (const p of products) {
+      if (p.id) prodMap.set(p.id, p);
+      if (p._id) prodMap.set(p._id, p);
+    }
     let estProfit = 0;
     const itemStats = new Map();
     for (const b of active) {
       for (const item of b.items || []) {
         const prod = prodMap.get(item.productId);
-        const unitCost = prod ? Number(prod.purchasePrice || 0) : Number(item.sellingPrice || 0) * 0.82;
+        const unitCost =
+          prod && Number(prod.purchasePrice) > 0
+            ? Number(prod.purchasePrice)
+            : Number(item.sellingPrice || 0) * 0.85;
         const qtyEq = item.isLoose ? Number(item.weightGrams || 0) / 1000 : Number(item.qty || 0);
         estProfit += Number(item.lineTotal || 0) - unitCost * qtyEq;
 
@@ -82,6 +102,30 @@ export default function DashboardScreen() {
       .slice(0, 4);
     const lowStock = products.filter((p) => Number(p.stock || 0) <= Number(p.lowStockThreshold || 10));
 
+    const dayMap = new Map();
+    for (const b of active) {
+      const iso = (b.createdAt || '').slice(0, 10);
+      if (!iso) continue;
+      const entry = dayMap.get(iso) || { date: iso, bills: 0, sales: 0, profit: 0 };
+      entry.bills += 1;
+      entry.sales += Number(b.grandTotal || 0);
+      for (const item of b.items || []) {
+        const prod = prodMap.get(item.productId);
+        const unitCost = prod ? Number(prod.purchasePrice || 0) : Number(item.sellingPrice || 0) * 0.82;
+        const qtyEq = item.isLoose ? Number(item.weightGrams || 0) / 1000 : Number(item.qty || 0);
+        entry.profit += Number(item.lineTotal || 0) - unitCost * qtyEq;
+      }
+      dayMap.set(iso, entry);
+    }
+    const dailyHistory = Array.from(dayMap.values())
+      .sort((a, b) => b.date.localeCompare(a.date))
+      .slice(0, 10)
+      .map((d) => ({
+        ...d,
+        sales: Math.round(d.sales),
+        profit: Math.max(0, Math.round(d.profit)),
+      }));
+
     return {
       todaySales,
       todayCount: todayBills.length,
@@ -95,12 +139,30 @@ export default function DashboardScreen() {
       pendingSync,
       topItems,
       lowStock,
+      dailyHistory,
     };
   }, [bills, products, customers, udhaarTxns]);
 
-  const payTotal = stats.cashTotal + stats.upiTotal + stats.udhaarTotal || 1;
-  const cashPct = Math.round((stats.cashTotal / payTotal) * 100);
+  const cashInTotal = (cashEntries || [])
+    .filter((e) => e.type === 'in' || e.type === 'opening')
+    .reduce((s, e) => s + Number(e.amount || 0), 0);
+  const cashOutTotal = (cashEntries || [])
+    .filter((e) => e.type === 'out')
+    .reduce((s, e) => s + Number(e.amount || 0), 0);
+  const netDrawerCash = Math.round((stats.cashTotal + cashInTotal - cashOutTotal) * 100) / 100;
+
+  const payTotal = Math.max(0, netDrawerCash) + stats.upiTotal + stats.udhaarTotal || 1;
+  const cashPct = Math.round((Math.max(0, netDrawerCash) / payTotal) * 100);
   const upiPct = Math.round((stats.upiTotal / payTotal) * 100);
+
+  async function handleSaveCash() {
+    const num = Number(cashAmount);
+    if (!num || num <= 0) return;
+    await addCashEntry({ type: cashType, amount: num, note: cashNote });
+    setCashAmount('');
+    setCashNote('');
+    setCashModalOpen(false);
+  }
 
   return (
     <SafeAreaView style={styles.safe} edges={['top']}>
@@ -189,6 +251,61 @@ export default function DashboardScreen() {
           </TouchableOpacity>
         </View>
 
+        {/* Day-End Cash Drawer & Shop Expenses (Top Priority) */}
+        <View style={styles.card}>
+          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+            <View style={styles.cardHeader}>
+              <Wallet color="#0d9488" size={18} />
+              <Text style={styles.cardTitle}>Cash Drawer & Expenses</Text>
+            </View>
+            <TouchableOpacity
+              onPress={() => setCashModalOpen(true)}
+              style={{
+                flexDirection: 'row',
+                alignItems: 'center',
+                gap: 4,
+                backgroundColor: '#0d9488',
+                paddingHorizontal: 10,
+                paddingVertical: 6,
+                borderRadius: 10,
+              }}
+            >
+              <Plus color="#fff" size={14} />
+              <Text style={{ color: '#fff', fontSize: 11, fontWeight: '800' }}>Cash / Expense</Text>
+            </TouchableOpacity>
+          </View>
+
+          <View style={styles.rowBetween}>
+            <Text style={styles.rowLabel}>+ Cash In / Opening Float</Text>
+            <Text style={[styles.rowVal, { color: '#059669' }]}>{formatINR(cashInTotal)}</Text>
+          </View>
+          <View style={styles.rowBetween}>
+            <Text style={styles.rowLabel}>- Shop Expenses (Out)</Text>
+            <Text style={[styles.rowVal, { color: '#dc2626' }]}>{formatINR(cashOutTotal)}</Text>
+          </View>
+          <View style={[styles.rowBetween, { backgroundColor: '#063b36' }]}>
+            <Text style={[styles.rowLabel, { color: '#a7f3d0', fontWeight: '800' }]}>
+              Net Physical Cash in Drawer
+            </Text>
+            <Text style={[styles.rowVal, { color: '#fff' }]}>{formatINR(netDrawerCash)}</Text>
+          </View>
+
+          {(cashEntries || []).slice(0, 5).map((ce) => (
+            <View key={ce._id} style={styles.lowRow}>
+              <Text style={{ fontWeight: '700', color: '#0f172a', flex: 1 }} numberOfLines={1}>
+                {ce.note || (ce.type === 'out' ? 'Shop Expense' : ce.type === 'opening' ? 'Opening Float' : 'Cash In')}
+              </Text>
+              <Text style={{ fontWeight: '800', color: ce.type === 'out' ? '#dc2626' : '#059669' }}>
+                {ce.type === 'out' ? '-' : '+'}
+                {formatINR(ce.amount)}
+              </Text>
+              <TouchableOpacity onPress={() => deleteCashEntry(ce._id)} style={{ padding: 4 }}>
+                <Trash2 color="#94a3b8" size={14} />
+              </TouchableOpacity>
+            </View>
+          ))}
+        </View>
+
         {/* Responsive 2-column grid on wide/tablet screens */}
         <View style={isWide ? styles.wideRow : styles.stackCol}>
           {/* Day-End Collections */}
@@ -211,7 +328,7 @@ export default function DashboardScreen() {
 
             <View style={styles.rowBetween}>
               <Text style={styles.rowLabel}>Cash in Drawer</Text>
-              <Text style={styles.rowVal}>{formatINR(stats.cashTotal)}</Text>
+              <Text style={styles.rowVal}>{formatINR(netDrawerCash)}</Text>
             </View>
             <View style={styles.rowBetween}>
               <Text style={styles.rowLabel}>UPI Collections</Text>
@@ -268,6 +385,86 @@ export default function DashboardScreen() {
           )}
         </View>
       </ScrollView>
+
+      <Modal visible={cashModalOpen} transparent animationType="slide">
+        <View style={{ flex: 1, backgroundColor: 'rgba(15,23,42,0.6)', justifyContent: 'flex-end' }}>
+          <View style={{ backgroundColor: '#fff', borderTopLeftRadius: 24, borderTopRightRadius: 24, padding: 20, gap: 12 }}>
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+              <Text style={{ fontSize: 17, fontWeight: '800', color: '#0f172a' }}>
+                Record Cash In / Expense
+              </Text>
+              <TouchableOpacity onPress={() => setCashModalOpen(false)}>
+                <X color="#64748b" size={22} />
+              </TouchableOpacity>
+            </View>
+
+            <View style={{ flexDirection: 'row', gap: 8 }}>
+              {[
+                { id: 'out', label: 'Expense (-)' },
+                { id: 'in', label: 'Cash In (+)' },
+                { id: 'opening', label: 'Opening Float' },
+              ].map((opt) => (
+                <TouchableOpacity
+                  key={opt.id}
+                  onPress={() => setCashType(opt.id)}
+                  style={{
+                    flex: 1,
+                    paddingVertical: 10,
+                    borderRadius: 11,
+                    alignItems: 'center',
+                    backgroundColor: cashType === opt.id ? '#0d9488' : '#f1f5f9',
+                  }}
+                >
+                  <Text style={{ fontSize: 12, fontWeight: '800', color: cashType === opt.id ? '#fff' : '#475569' }}>
+                    {opt.label}
+                  </Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+
+            <TextInput
+              value={cashAmount}
+              onChangeText={setCashAmount}
+              keyboardType="numeric"
+              placeholder="Amount (₹) *"
+              style={{
+                borderWidth: 1,
+                borderColor: '#e2e8f0',
+                backgroundColor: '#f8fafc',
+                borderRadius: 12,
+                paddingHorizontal: 12,
+                paddingVertical: 10,
+                fontSize: 15,
+              }}
+            />
+            <TextInput
+              value={cashNote}
+              onChangeText={setCashNote}
+              placeholder="Note (e.g. Electricity, Tea, Supplier)"
+              style={{
+                borderWidth: 1,
+                borderColor: '#e2e8f0',
+                backgroundColor: '#f8fafc',
+                borderRadius: 12,
+                paddingHorizontal: 12,
+                paddingVertical: 10,
+                fontSize: 14,
+              }}
+            />
+            <TouchableOpacity
+              onPress={handleSaveCash}
+              style={{
+                backgroundColor: '#0d9488',
+                borderRadius: 14,
+                paddingVertical: 14,
+                alignItems: 'center',
+              }}
+            >
+              <Text style={{ color: '#fff', fontWeight: '800', fontSize: 15 }}>Save Entry</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
     </SafeAreaView>
   );
 }

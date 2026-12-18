@@ -141,6 +141,32 @@ const posSlice = createSlice({
       state.billDiscountValue = held.billDiscountValue || 0;
       state.customer = held.customer || { name: '', phone: '' };
     },
+    addCarryBag(state, action) {
+      const price = Number(action.payload) === 10 ? 10 : 5;
+      const bagId = `carry-bag-${price}`;
+      const existing = state.items.find((i) => i.productId === bagId);
+      if (existing) {
+        existing.qty += 1;
+      } else {
+        state.items.push({
+          lineId: bagId,
+          productId: bagId,
+          name: `Carry Bag (₹${price})`,
+          nameHi: `कैरी बैग (₹${price})`,
+          unit: 'bag',
+          isLoose: false,
+          qty: 1,
+          weightGrams: 0,
+          sellingPrice: price,
+          mrp: price,
+          gstPercent: 0,
+          hsnCode: '',
+          itemDiscount: 0,
+          emoji: '🛍️',
+          isManual: true,
+        });
+      }
+    },
   },
 });
 
@@ -207,6 +233,7 @@ export const {
   addPackedItem,
   addLooseItem,
   addManualItem,
+  addCarryBag,
   updateItemQty,
   updateLooseWeight,
   setItemDiscount,

@@ -26,6 +26,7 @@ import {
   addPackedItem,
   addLooseItem,
   addManualItem,
+  addCarryBag,
   updateItemQty,
   updateLooseWeight,
   setItemDiscount,
@@ -501,6 +502,26 @@ export default function PosBillingPage() {
 
         {/* Cart Summary & Actions */}
         <div className="border-t border-slate-200 bg-slate-50/80 p-4 space-y-3 dark:border-slate-800 dark:bg-slate-900">
+          {/* Quick Carry Bag Charge (₹5 / ₹10) */}
+          <div className="flex items-center justify-between gap-2 rounded-xl border border-slate-200/80 bg-white px-3 py-2 dark:border-slate-800 dark:bg-slate-800/70">
+            <span className="text-xs font-bold text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
+              <ShoppingBag className="h-3.5 w-3.5 text-teal-600" />
+              Carry Bag
+            </span>
+            <div className="flex items-center gap-1.5">
+              {[5, 10].map((bagPrice) => (
+                <button
+                  key={bagPrice}
+                  type="button"
+                  onClick={() => dispatch(addCarryBag(bagPrice))}
+                  className="rounded-lg border border-teal-200 bg-teal-50 px-2.5 py-1 text-xs font-extrabold text-teal-700 hover:bg-teal-100 active:scale-95 transition dark:border-teal-800 dark:bg-teal-950/60 dark:text-teal-300"
+                >
+                  + ₹{bagPrice}
+                </button>
+              ))}
+            </div>
+          </div>
+
           {/* Bill Discount Input */}
           <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-semibold text-slate-600 dark:text-slate-300 flex items-center gap-1">
@@ -692,9 +713,17 @@ export default function PosBillingPage() {
                     )}
                     <div>
                       <div className="flex items-start justify-between gap-2 mb-2">
-                        <span className="flex h-11 w-11 items-center justify-center rounded-xl bg-slate-50 text-2xl ring-1 ring-slate-100 dark:bg-slate-800 dark:ring-slate-700">
-                          {product.emoji || '📦'}
-                        </span>
+                        {product.imageUrl ? (
+                          <img
+                            src={product.imageUrl}
+                            alt={product.name}
+                            className="h-11 w-11 rounded-xl object-cover ring-1 ring-slate-100 dark:ring-slate-700"
+                          />
+                        ) : (
+                          <span className="flex h-11 w-11 items-center justify-center rounded-xl bg-slate-50 text-2xl ring-1 ring-slate-100 dark:bg-slate-800 dark:ring-slate-700">
+                            {product.emoji || '📦'}
+                          </span>
+                        )}
                         <div className="flex flex-col items-end gap-1">
                           {product.isLoose && (
                             <span className="rounded-md bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
