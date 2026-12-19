@@ -28,6 +28,7 @@ export const mobileApi = {
   bulkImportProducts: (products) => api.post('/products/bulk-import', { products }),
   listBills: () => api.get('/bills'),
   syncBills: (bills) => api.post('/bills/sync', { bills }),
+  returnBill: (id, payload) => api.post(`/bills/${id}/return`, payload),
   listCustomers: () => api.get('/customers'),
   createCustomer: (payload) => api.post('/customers', payload),
   collectUdhaar: (id, payload) => api.post(`/customers/${id}/udhaar-payment`, payload),

@@ -6,6 +6,13 @@
     font-family: 'Inter', 'Noto Sans Devanagari', system-ui, -apple-system, sans-serif;
     -webkit-tap-highlight-color: transparent;
   }
+
+  button:not(:disabled),
+  a[href],
+  [role="button"],
+  select {
+    cursor: pointer;
+  }
 }
 
 /* Custom subtle scrollbars for POS grids */

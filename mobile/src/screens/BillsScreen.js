@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { View, Text, FlatList, TouchableOpacity, StyleSheet, Linking, Alert } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { RefreshCw, MessageCircle } from 'lucide-react-native';
+import { RefreshCw, MessageCircle, RotateCcw } from 'lucide-react-native';
 import { useAppStore } from '../store/useAppStore';
 import { buildWhatsAppBillUrl, formatDateTime, formatINR } from '../utils/formatters';
 
@@ -11,8 +11,10 @@ export default function BillsScreen() {
   const cashEntries = useAppStore((s) => s.cashEntries);
   const shop = useAppStore((s) => s.shop);
   const syncPendingBills = useAppStore((s) => s.syncPendingBills);
+  const returnBill = useAppStore((s) => s.returnBill);
 
   const [tab, setTab] = useState('bills'); // 'bills' | 'daily'
+  const [reportMode, setReportMode] = useState('day'); // 'day' | 'month'
   const pendingCount = bills.filter((b) => b.syncStatus === 'pending').length;
 
   const dailyHistory = useMemo(() => {
@@ -59,9 +61,87 @@ export default function BillsScreen() {
       }));
   }, [bills, products, cashEntries]);
 
+  const periodReport = useMemo(() => {
+    const prodMap = new Map();
+    for (const p of products) {
+      if (p.id) prodMap.set(p.id, p);
+      if (p._id) prodMap.set(p._id, p);
+    }
+    const todayIso = new Date().toISOString().slice(0, 10);
+    const monthIso = todayIso.slice(0, 7);
+    const prefix = reportMode === 'day' ? todayIso : monthIso;
+
+    let sales = 0;
+    let profit = 0;
+    let units = 0;
+    let count = 0;
+    for (const b of bills) {
+      if (b.status === 'returned' || b.status === 'cancelled') continue;
+      if ((b.createdAt || '').slice(0, prefix.length) !== prefix) continue;
+      count += 1;
+      sales += Number(b.grandTotal || 0);
+      for (const item of b.items || []) {
+        const prod = prodMap.get(item.productId);
+        const unitCost =
+          prod && Number(prod.purchasePrice) > 0
+            ? Number(prod.purchasePrice)
+            : Number(item.sellingPrice || 0) * 0.85;
+        const qtyEq = item.isLoose ? Number(item.weightGrams || 0) / 1000 : Number(item.qty || 0);
+        profit += Number(item.lineTotal || 0) - unitCost * qtyEq;
+        units += item.isLoose ? 1 : Number(item.qty || 1);
+      }
+    }
+    const expenses = (cashEntries || [])
+      .filter((ce) => ce.type === 'out' && (ce.entryDate || ce.createdAt || '').slice(0, prefix.length) === prefix)
+      .reduce((s, ce) => s + Number(ce.amount || 0), 0);
+    const cleanProfit = Math.max(0, Math.round(profit));
+    return {
+      label: reportMode === 'day' ? `Today (${todayIso})` : `Month (${monthIso})`,
+      bills: count,
+      units,
+      sales: Math.round(sales),
+      profit: cleanProfit,
+      expenses: Math.round(expenses),
+      netProfit: Math.round(cleanProfit - expenses),
+    };
+  }, [bills, products, cashEntries, reportMode]);
+
+  function sendPeriodWhatsApp() {
+    const text = [
+      `*${shop?.name || 'SmartDukaan Store'} — ${reportMode === 'day' ? 'Daily' : 'Monthly'} Report*`,
+      `Period: ${periodReport.label}`,
+      `Bills: ${periodReport.bills} | Products Sold: ${periodReport.units}`,
+      `Total Sales: *${formatINR(periodReport.sales)}*`,
+      `Est. Profit: *${formatINR(periodReport.profit)}*`,
+      periodReport.expenses > 0 ? `Expenses: -${formatINR(periodReport.expenses)}` : null,
+      `*Net Profit: ${formatINR(periodReport.netProfit)}*`,
+    ]
+      .filter(Boolean)
+      .join('\n');
+    Linking.openURL(`https://wa.me/?text=${encodeURIComponent(text)}`);
+  }
+
   async function handleSync() {
     const synced = await syncPendingBills();
     Alert.alert('Sync Complete', synced > 0 ? `Synced ${synced} bill(s).` : 'All bills already synced.');
+  }
+
+  async function handleReturn(item) {
+    Alert.alert(
+      'Return Bill?',
+      `Mark ${item.invoiceNumber} (${formatINR(item.grandTotal)}) as returned and restore stock?`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Return Bill',
+          style: 'destructive',
+          onPress: async () => {
+            await returnBill(item);
+            Alert.alert('Returned', `Stock & sales updated for ${item.invoiceNumber}.`);
+          },
+        },
+      ]
+    );
   }
 
   return (
@@ -123,8 +203,18 @@ export default function BillsScreen() {
                   {formatDateTime(item.createdAt)}
                 </Text>
               </View>
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
                 <Text style={styles.total}>{formatINR(item.grandTotal)}</Text>
+                {item.status !== 'returned' && item.status !== 'cancelled' ? (
+                  <TouchableOpacity
+                    style={{ backgroundColor: '#fee2e2', padding: 8, borderRadius: 10 }}
+                    onPress={() => handleReturn(item)}
+                  >
+                    <RotateCcw color="#dc2626" size={15} />
+                  </TouchableOpacity>
+                ) : (
+                  <Text style={{ fontSize: 10, fontWeight: '800', color: '#dc2626' }}>RETURNED</Text>
+                )}
                 <TouchableOpacity
                   style={styles.waBtn}
                   onPress={() => Linking.openURL(buildWhatsAppBillUrl(item, shop))}
@@ -140,6 +230,61 @@ export default function BillsScreen() {
           data={dailyHistory}
           keyExtractor={(i) => i.date}
           contentContainerStyle={{ padding: 14, gap: 10 }}
+          ListHeaderComponent={
+            <View style={[styles.card, { flexDirection: 'column', alignItems: 'stretch', gap: 10 }]}>
+              <View style={{ flexDirection: 'row', gap: 8 }}>
+                {[
+                  { id: 'day', label: 'Whole Day (Today)' },
+                  { id: 'month', label: '1 Month (This Month)' },
+                ].map((m) => (
+                  <TouchableOpacity
+                    key={m.id}
+                    onPress={() => setReportMode(m.id)}
+                    style={[
+                      styles.tabBtn,
+                      { backgroundColor: reportMode === m.id ? '#0f172a' : '#f1f5f9' },
+                    ]}
+                  >
+                    <Text
+                      style={{
+                        fontSize: 11,
+                        fontWeight: '800',
+                        color: reportMode === m.id ? '#fff' : '#475569',
+                      }}
+                    >
+                      {m.label}
+                    </Text>
+                  </TouchableOpacity>
+                ))}
+              </View>
+              <Text style={styles.meta}>
+                {periodReport.label} • {periodReport.bills} bills • {periodReport.units} products sold
+              </Text>
+              <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
+                <Text style={styles.total}>Sales: {formatINR(periodReport.sales)}</Text>
+                <Text style={{ fontSize: 15, fontWeight: '800', color: '#059669' }}>
+                  Net Profit: {formatINR(periodReport.netProfit)}
+                </Text>
+              </View>
+              <TouchableOpacity
+                onPress={sendPeriodWhatsApp}
+                style={{
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: 6,
+                  backgroundColor: '#16a34a',
+                  paddingVertical: 10,
+                  borderRadius: 12,
+                }}
+              >
+                <MessageCircle color="#fff" size={16} />
+                <Text style={{ color: '#fff', fontWeight: '800', fontSize: 13 }}>
+                  Send {reportMode === 'day' ? 'Day' : 'Month'} Report on WhatsApp
+                </Text>
+              </TouchableOpacity>
+            </View>
+          }
           ListEmptyComponent={
             <Text style={{ textAlign: 'center', color: '#94a3b8', paddingVertical: 30 }}>
               No daily sales recorded yet.

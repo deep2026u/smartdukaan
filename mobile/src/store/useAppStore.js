@@ -424,4 +424,62 @@ export const useAppStore = create((set, get) => ({
     await get().pullLatestFromCloud();
     return pending.length;
   },
+
+  async returnBill(bill, reason = 'Customer return') {
+    if (!bill || bill.status === 'returned' || bill.status === 'cancelled') return null;
+    const { products, customers } = get();
+    const now = new Date().toISOString();
+    const updatedBill = {
+      ...bill,
+      status: 'returned',
+      returnReason: reason,
+      returnedAt: now,
+    };
+    await sqliteDb.upsertBill(updatedBill);
+
+    // Restore stock locally in SQLite
+    for (const item of bill.items || []) {
+      if (item.isManual || !item.productId) continue;
+      const prod = products.find((p) => p.id === item.productId || p._id === item.productId);
+      if (prod) {
+        const restore = item.isLoose ? (item.weightGrams || 0) / 1000 : item.qty || 0;
+        const nextStock = Math.round((Number(prod.stock || 0) + restore) * 100) / 100;
+        await sqliteDb.updateProductStock(prod.id, nextStock);
+      }
+    }
+
+    // Reverse Udhaar locally if credit bill
+    if (bill.payment?.mode === 'udhaar' && bill.customer?.phone) {
+      const cleanPhone = bill.customer.phone.replace(/\D/g, '').slice(-10);
+      const cust = customers.find((c) => c.phone === cleanPhone);
+      if (cust) {
+        const nextBal = Math.round((Number(cust.udhaarBalance || 0) - Number(bill.grandTotal || 0)) * 100) / 100;
+        await sqliteDb.upsertCustomer({ ...cust, udhaarBalance: nextBal });
+        await sqliteDb.insertUdhaarTxn({
+          id: `udh-ret-${Date.now()}`,
+          customerId: cust.id,
+          type: 'payment',
+          amount: bill.grandTotal,
+          mode: 'return_reversal',
+          note: `Bill ${bill.invoiceNumber} returned`,
+          createdAt: now,
+        });
+      }
+    }
+
+    const token = await AsyncStorage.getItem(TOKEN_KEY);
+    if (token) {
+      try {
+        await mobileApi.returnBill(bill._id || bill.clientTxnId || bill.id, {
+          status: 'returned',
+          reason,
+        });
+      } catch {
+        // offline fallback
+      }
+    }
+
+    await get().reloadFromSqlite();
+    return updatedBill;
+  },
 }));

@@ -131,7 +131,12 @@ export async function syncBills(req, res, next) {
 
 export async function returnBill(req, res, next) {
   try {
-    const bill = await Invoice.findOne({ _id: req.params.id, businessId: req.businessId });
+    const idOrTxn = String(req.params.id || '').trim();
+    const orQuery = [{ clientTxnId: idOrTxn }];
+    if (/^[0-9a-fA-F]{24}$/.test(idOrTxn)) {
+      orQuery.push({ _id: idOrTxn });
+    }
+    const bill = await Invoice.findOne({ businessId: req.businessId, $or: orQuery });
     if (!bill) return res.status(404).json({ message: 'Bill not found' });
     if (bill.status !== 'completed') {
       return res.status(400).json({ message: `Bill already ${bill.status}` });

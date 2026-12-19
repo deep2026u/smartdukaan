@@ -13,11 +13,15 @@ const posSlice = createSlice({
   reducers: {
     addPackedItem(state, action) {
       const p = action.payload;
+      const avail = Number(p.stock || 0);
+      if (avail <= 0) return;
       const existing = state.items.find(
         (item) => item.productId === p.id && !item.isLoose
       );
       if (existing) {
+        if (existing.qty >= avail) return;
         existing.qty += 1;
+        existing.availableStock = avail;
       } else {
         state.items.push({
           lineId: `${p.id}-${Date.now()}`,
@@ -28,6 +32,7 @@ const posSlice = createSlice({
           isLoose: false,
           qty: 1,
           weightGrams: 0,
+          availableStock: avail,
           sellingPrice: Number(p.sellingPrice),
           mrp: Number(p.mrp || p.sellingPrice),
           gstPercent: Number(p.gstPercent || 0),
@@ -39,13 +44,19 @@ const posSlice = createSlice({
     },
     addLooseItem(state, action) {
       const { product: p, weightGrams } = action.payload;
+      const availKg = Number(p.stock || 0);
+      if (availKg <= 0) return;
       const grams = Math.max(10, Number(weightGrams) || 250);
       const existing = state.items.find(
         (item) => item.productId === p.id && item.isLoose
       );
       if (existing) {
-        existing.weightGrams += grams;
+        const nextGrams = existing.weightGrams + grams;
+        if (nextGrams / 1000 > availKg) return;
+        existing.weightGrams = nextGrams;
+        existing.availableStock = availKg;
       } else {
+        if (grams / 1000 > availKg) return;
         state.items.push({
           lineId: `${p.id}-loose-${Date.now()}`,
           productId: p.id,
@@ -55,6 +66,7 @@ const posSlice = createSlice({
           isLoose: true,
           qty: 1,
           weightGrams: grams,
+          availableStock: availKg,
           sellingPrice: Number(p.sellingPrice), // price per kg
           mrp: Number(p.mrp || p.sellingPrice),
           gstPercent: Number(p.gstPercent || 0),
@@ -97,11 +109,14 @@ const posSlice = createSlice({
       const { lineId, delta } = action.payload;
       const idx = state.items.findIndex((i) => i.lineId === lineId);
       if (idx === -1) return;
-      const nextQty = state.items[idx].qty + delta;
+      const item = state.items[idx];
+      const nextQty = item.qty + delta;
       if (nextQty <= 0) {
         state.items.splice(idx, 1);
+      } else if (delta > 0 && !item.isManual && item.availableStock !== undefined && nextQty > item.availableStock) {
+        return;
       } else {
-        state.items[idx].qty = nextQty;
+        item.qty = nextQty;
       }
     },
     updateLooseWeight(state, action) {

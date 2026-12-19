@@ -24,10 +24,12 @@ export default function LooseWeightModal({ product, onClose, onConfirm }) {
   if (!product) return null;
 
   const calculatedPrice = ((Number(grams) || 0) / 1000) * Number(product.sellingPrice || 0);
+  const availKg = Number(product.stock || 0);
+  const exceedsStock = availKg <= 0 || Number(grams) / 1000 > availKg;
 
   function handleSubmit(e) {
     e.preventDefault();
-    if (!grams || grams <= 0) return;
+    if (!grams || grams <= 0 || exceedsStock) return;
     onConfirm(product, Number(grams));
     onClose();
   }

@@ -10,6 +10,7 @@ import {
   MessageCircle,
   Eye,
   CalendarDays,
+  Printer,
 } from 'lucide-react';
 import { db, syncPendingBillsToServer, pullLatestFromCloud, returnOrCancelBill } from '../services/db';
 import { billApi, cashApi } from '../services/api';
@@ -34,6 +35,9 @@ export default function BillsPage() {
   const [filter, setFilter] = useState('all'); // 'all' | 'pending' | 'synced' | 'daily'
   const [counterFilter, setCounterFilter] = useState('all');
   const [selectedBill, setSelectedBill] = useState(null);
+  const [reportMode, setReportMode] = useState('day'); // 'day' | 'month'
+  const [reportDate, setReportDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [reportMonth, setReportMonth] = useState(() => new Date().toISOString().slice(0, 7));
 
   async function loadBills(shouldPull = false) {
     if (shouldPull && navigator.onLine && localStorage.getItem('sd_token')) {
@@ -79,21 +83,21 @@ export default function BillsPage() {
   async function handleReturnBill(bill) {
     const updated = await returnOrCancelBill(bill.id, 'returned', 'Customer return');
     if (updated) {
-      if (localStorage.getItem('sd_token') && (bill._id || /^[0-9a-fA-F]{24}$/.test(bill.id))) {
+      if (navigator.onLine && localStorage.getItem('sd_token')) {
         try {
-          await billApi.returnBill(bill._id || bill.id, {
+          await billApi.returnBill(bill._id || bill.clientTxnId || bill.id, {
             status: 'returned',
             reason: 'Customer return',
           });
         } catch {
-          // ignore network error
+          // ignore network error; local DB is already updated
         }
       }
       setSelectedBill(updated);
       await loadBills();
       dispatch(
         showToast({
-          message: `Bill ${bill.invoiceNumber} marked as returned & stock restored.`,
+          message: `Bill ${bill.invoiceNumber} returned — stock, gross sales & profit updated.`,
           type: 'info',
         })
       );
@@ -164,6 +168,175 @@ export default function BillsPage() {
         netProfit: Math.round((Math.max(0, d.grossProfit) - d.expenses) * 100) / 100,
       }));
   }, [bills, products, cashEntries, counterFilter]);
+
+  const periodReport = useMemo(() => {
+    const productMap = new Map();
+    for (const p of products) {
+      if (p.id) productMap.set(p.id, p);
+      if (p._id) productMap.set(p._id, p);
+    }
+    const targetPrefix = reportMode === 'day' ? reportDate : reportMonth;
+    const matchedBills = bills.filter((b) => {
+      if (b.status === 'returned' || b.status === 'cancelled') return false;
+      if (counterFilter !== 'all') {
+        const code = b.counterCode || b.invoiceNumber?.split('-')[1] || 'C1';
+        if (code !== counterFilter) return false;
+      }
+      return (b.createdAt || '').slice(0, targetPrefix.length) === targetPrefix;
+    });
+
+    let totalSales = 0;
+    let cashSales = 0;
+    let upiSales = 0;
+    let udhaarSales = 0;
+    let grossProfit = 0;
+    let totalUnits = 0;
+    const prodAgg = new Map();
+
+    for (const b of matchedBills) {
+      totalSales += Number(b.grandTotal || 0);
+      cashSales += Number(b.payment?.cashAmount || 0);
+      upiSales += Number(b.payment?.upiAmount || 0);
+      udhaarSales += Number(b.payment?.udhaarAmount || 0);
+      for (const item of b.items || []) {
+        const prod = productMap.get(item.productId);
+        const unitCost =
+          prod && Number(prod.purchasePrice) > 0
+            ? Number(prod.purchasePrice)
+            : Number(item.sellingPrice || 0) * 0.85;
+        const qtyEq = item.isLoose ? Number(item.weightGrams || 0) / 1000 : Number(item.qty || 0);
+        const itemProfit = Number(item.lineTotal || 0) - unitCost * qtyEq;
+        grossProfit += itemProfit;
+        totalUnits += item.isLoose ? 1 : Number(item.qty || 1);
+
+        const prev = prodAgg.get(item.name) || {
+          name: item.name,
+          qty: 0,
+          grams: 0,
+          isLoose: Boolean(item.isLoose),
+          unit: item.unit || 'pcs',
+          sales: 0,
+          profit: 0,
+        };
+        if (item.isLoose) prev.grams += Number(item.weightGrams || 0);
+        else prev.qty += Number(item.qty || 1);
+        prev.sales += Number(item.lineTotal || 0);
+        prev.profit += itemProfit;
+        prodAgg.set(item.name, prev);
+      }
+    }
+
+    const expenses = cashEntries
+      .filter((ce) => {
+        if (ce.type !== 'out') return false;
+        if (counterFilter !== 'all' && (ce.counterCode || 'OWNER') !== counterFilter) return false;
+        return (ce.entryDate || ce.createdAt || '').slice(0, targetPrefix.length) === targetPrefix;
+      })
+      .reduce((s, ce) => s + Number(ce.amount || 0), 0);
+
+    const periodLabel =
+      reportMode === 'day'
+        ? new Date(`${reportDate}T00:00:00`).toLocaleDateString('en-IN', {
+            day: '2-digit',
+            month: 'short',
+            year: 'numeric',
+          })
+        : new Date(`${reportMonth}-01T00:00:00`).toLocaleDateString('en-IN', {
+            month: 'long',
+            year: 'numeric',
+          });
+
+    const productRows = Array.from(prodAgg.values())
+      .sort((a, b) => b.sales - a.sales)
+      .map((r) => ({
+        ...r,
+        qtyLabel: r.isLoose
+          ? r.grams >= 1000
+            ? `${(r.grams / 1000).toFixed(2)} kg`
+            : `${r.grams} g`
+          : `${r.qty} ${r.unit}`,
+        sales: Math.round(r.sales * 100) / 100,
+        profit: Math.max(0, Math.round(r.profit * 100) / 100),
+      }));
+
+    const cleanGross = Math.max(0, Math.round(grossProfit * 100) / 100);
+    const cleanExp = Math.round(expenses * 100) / 100;
+    return {
+      periodLabel,
+      billCount: matchedBills.length,
+      totalUnits,
+      totalSales: Math.round(totalSales * 100) / 100,
+      cashSales: Math.round(cashSales * 100) / 100,
+      upiSales: Math.round(upiSales * 100) / 100,
+      udhaarSales: Math.round(udhaarSales * 100) / 100,
+      grossProfit: cleanGross,
+      expenses: cleanExp,
+      netProfit: Math.round((cleanGross - cleanExp) * 100) / 100,
+      productRows,
+    };
+  }, [bills, products, cashEntries, counterFilter, reportMode, reportDate, reportMonth]);
+
+  function buildPeriodWhatsAppUrl() {
+    const lines = [
+      `*${shop?.name || 'SmartDukaan Store'} — ${reportMode === 'day' ? 'Daily' : 'Monthly'} Sales & Profit Report*`,
+      shop?.gstin ? `GSTIN: ${shop.gstin}` : null,
+      `Period: *${periodReport.periodLabel}*`,
+      counterFilter !== 'all' ? `Counter: ${counterFilter}` : 'All Counters',
+      `--------------------------------`,
+      `Total Bills: *${periodReport.billCount}*`,
+      `Products Sold: *${periodReport.totalUnits}*`,
+      `Total Sales: *${formatINR(periodReport.totalSales)}*`,
+      `Cash: ${formatINR(periodReport.cashSales)} | UPI: ${formatINR(periodReport.upiSales)} | Udhaar: ${formatINR(periodReport.udhaarSales)}`,
+      `Est. Gross Profit: *${formatINR(periodReport.grossProfit)}*`,
+      periodReport.expenses > 0 ? `Shop Expenses: -${formatINR(periodReport.expenses)}` : null,
+      `*Net Profit: ${formatINR(periodReport.netProfit)}*`,
+      periodReport.productRows.length > 0 ? `--------------------------------` : null,
+      ...periodReport.productRows
+        .slice(0, 12)
+        .map((p) => `• ${p.name} (${p.qtyLabel}) — ${formatINR(p.sales)} | Profit: ${formatINR(p.profit)}`),
+    ]
+      .filter(Boolean)
+      .join('\n');
+    return `https://wa.me/?text=${encodeURIComponent(lines)}`;
+  }
+
+  function handlePrintPeriodPdf() {
+    const w = window.open('', '_blank', 'width=820,height=900');
+    if (!w) return;
+    const rowsHtml = periodReport.productRows
+      .map(
+        (p) => `<tr>
+          <td style="padding:6px 8px;border-bottom:1px solid #e2e8f0">${p.name}</td>
+          <td style="padding:6px 8px;border-bottom:1px solid #e2e8f0">${p.qtyLabel}</td>
+          <td style="padding:6px 8px;border-bottom:1px solid #e2e8f0;text-align:right">${formatINR(p.sales)}</td>
+          <td style="padding:6px 8px;border-bottom:1px solid #e2e8f0;text-align:right;color:#059669;font-weight:700">${formatINR(p.profit)}</td>
+        </tr>`
+      )
+      .join('');
+    w.document.write(`<!doctype html><html><head><title>${shop?.name || 'SmartDukaan'} Report</title></head>
+      <body style="font-family:system-ui,sans-serif;padding:24px;color:#0f172a">
+        <h2 style="margin:0">${shop?.name || 'SmartDukaan Store'}</h2>
+        <p style="margin:4px 0 12px;color:#64748b;font-size:13px">${shop?.address || ''} ${shop?.gstin ? `• GSTIN: ${shop.gstin}` : ''}</p>
+        <h3 style="margin:0 0 8px">${reportMode === 'day' ? 'Daily' : 'Monthly'} Sales & Profit Report — ${periodReport.periodLabel}</h3>
+        <div style="display:flex;gap:12px;flex-wrap:wrap;margin:12px 0 18px">
+          <div style="border:1px solid #e2e8f0;border-radius:10px;padding:10px 14px"><small>Total Bills</small><br/><strong>${periodReport.billCount}</strong></div>
+          <div style="border:1px solid #e2e8f0;border-radius:10px;padding:10px 14px"><small>Products Sold</small><br/><strong>${periodReport.totalUnits}</strong></div>
+          <div style="border:1px solid #e2e8f0;border-radius:10px;padding:10px 14px"><small>Total Sales</small><br/><strong>${formatINR(periodReport.totalSales)}</strong></div>
+          <div style="border:1px solid #e2e8f0;border-radius:10px;padding:10px 14px"><small>Est. Profit</small><br/><strong style="color:#0d9488">${formatINR(periodReport.grossProfit)}</strong></div>
+          <div style="border:1px solid #e2e8f0;border-radius:10px;padding:10px 14px"><small>Expenses</small><br/><strong style="color:#dc2626">-${formatINR(periodReport.expenses)}</strong></div>
+          <div style="border:1px solid #0d9488;border-radius:10px;padding:10px 14px"><small>Net Profit</small><br/><strong style="color:#059669">${formatINR(periodReport.netProfit)}</strong></div>
+        </div>
+        <table style="width:100%;border-collapse:collapse;font-size:13px">
+          <thead><tr style="background:#f8fafc;text-align:left">
+            <th style="padding:8px">Product</th><th style="padding:8px">Qty Sold</th><th style="padding:8px;text-align:right">Sales (₹)</th><th style="padding:8px;text-align:right">Est. Profit (₹)</th>
+          </tr></thead>
+          <tbody>${rowsHtml || '<tr><td colspan="4" style="padding:16px;text-align:center;color:#94a3b8">No items sold in this period</td></tr>'}</tbody>
+        </table>
+      </body></html>`);
+    w.document.close();
+    w.focus();
+    w.print();
+  }
 
   async function handleSyncNow() {
     if (!isOnline) {
@@ -294,7 +467,128 @@ export default function BillsPage() {
 
       {/* Daily Sales & Profit History OR Bills List */}
       {filter === 'daily' ? (
-        <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+        <div className="space-y-4">
+          {/* Period Report Card (Whole Day / 1 Month + PDF & WhatsApp) */}
+          <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900 space-y-4">
+            <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+              <div className="flex items-center gap-2 flex-wrap">
+                <div className="inline-flex rounded-xl border border-slate-200 bg-slate-50 p-1 dark:border-slate-700 dark:bg-slate-800">
+                  <button
+                    type="button"
+                    onClick={() => setReportMode('day')}
+                    className={`rounded-lg px-3 py-1.5 text-xs font-bold transition ${
+                      reportMode === 'day'
+                        ? 'bg-teal-600 text-white'
+                        : 'text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    Whole Day
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setReportMode('month')}
+                    className={`rounded-lg px-3 py-1.5 text-xs font-bold transition ${
+                      reportMode === 'month'
+                        ? 'bg-teal-600 text-white'
+                        : 'text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    1 Month
+                  </button>
+                </div>
+
+                {reportMode === 'day' ? (
+                  <input
+                    type="date"
+                    value={reportDate}
+                    onChange={(e) => setReportDate(e.target.value)}
+                    className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-bold dark:border-slate-700 dark:bg-slate-800"
+                  />
+                ) : (
+                  <input
+                    type="month"
+                    value={reportMonth}
+                    onChange={(e) => setReportMonth(e.target.value)}
+                    className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-bold dark:border-slate-700 dark:bg-slate-800"
+                  />
+                )}
+              </div>
+
+              <div className="flex items-center gap-2 flex-wrap">
+                <button
+                  type="button"
+                  onClick={handlePrintPeriodPdf}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                >
+                  <Printer className="h-3.5 w-3.5 text-teal-600" />
+                  PDF / Print Report
+                </button>
+                <a
+                  href={buildPeriodWhatsAppUrl()}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-emerald-700"
+                >
+                  <MessageCircle className="h-3.5 w-3.5" />
+                  Send on WhatsApp
+                </a>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 text-xs">
+              <div className="rounded-xl bg-slate-50 p-3 dark:bg-slate-800/60">
+                <p className="text-[11px] text-slate-500">Bills</p>
+                <p className="text-base font-extrabold text-slate-900 dark:text-white">{periodReport.billCount}</p>
+              </div>
+              <div className="rounded-xl bg-slate-50 p-3 dark:bg-slate-800/60">
+                <p className="text-[11px] text-slate-500">Products Sold</p>
+                <p className="text-base font-extrabold text-slate-900 dark:text-white">{periodReport.totalUnits}</p>
+              </div>
+              <div className="rounded-xl bg-slate-50 p-3 dark:bg-slate-800/60">
+                <p className="text-[11px] text-slate-500">Total Sales</p>
+                <p className="text-base font-extrabold text-slate-900 dark:text-white">{formatINR(periodReport.totalSales)}</p>
+              </div>
+              <div className="rounded-xl bg-teal-50 p-3 dark:bg-teal-950/40">
+                <p className="text-[11px] text-teal-700 dark:text-teal-300">Est. Profit</p>
+                <p className="text-base font-extrabold text-teal-600">{formatINR(periodReport.grossProfit)}</p>
+              </div>
+              <div className="rounded-xl bg-rose-50 p-3 dark:bg-rose-950/40">
+                <p className="text-[11px] text-rose-700 dark:text-rose-300">Expenses</p>
+                <p className="text-base font-extrabold text-rose-600">-{formatINR(periodReport.expenses)}</p>
+              </div>
+              <div className="rounded-xl bg-emerald-50 p-3 dark:bg-emerald-950/40">
+                <p className="text-[11px] text-emerald-700 dark:text-emerald-300">Net Profit</p>
+                <p className="text-base font-extrabold text-emerald-600">{formatINR(periodReport.netProfit)}</p>
+              </div>
+            </div>
+
+            {periodReport.productRows.length > 0 && (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-slate-100 text-[11px] font-bold text-slate-400 dark:border-slate-800">
+                      <th className="py-2 pr-3">Product Sold ({periodReport.periodLabel})</th>
+                      <th className="py-2 px-3">Qty Sold</th>
+                      <th className="py-2 px-3">Total Sales</th>
+                      <th className="py-2 pl-3 text-right">Est. Profit</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
+                    {periodReport.productRows.map((pr) => (
+                      <tr key={pr.name}>
+                        <td className="py-2 pr-3 font-bold text-slate-800 dark:text-slate-100">{pr.name}</td>
+                        <td className="py-2 px-3 text-slate-500 font-semibold">{pr.qtyLabel}</td>
+                        <td className="py-2 px-3 font-extrabold text-slate-900 dark:text-white">{formatINR(pr.sales)}</td>
+                        <td className="py-2 pl-3 text-right font-bold text-emerald-600">{formatINR(pr.profit)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+
+          <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
           <div className="flex items-center justify-between mb-3">
             <div>
               <h2 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
@@ -353,6 +647,7 @@ export default function BillsPage() {
               </table>
             </div>
           )}
+        </div>
         </div>
       ) : (
       <div className="space-y-2.5">

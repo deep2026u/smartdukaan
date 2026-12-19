@@ -129,12 +129,15 @@ export async function returnOrCancelBill(billId, status = 'returned', reason = '
       });
 
       for (const item of bill.items || []) {
-        if (item.isManual) continue;
-        const prod = await db.products.get(item.productId);
+        if (item.isManual || !item.productId) continue;
+        let prod = await db.products.get(item.productId);
+        if (!prod) {
+          prod = await db.products.filter((p) => p._id === item.productId || p.clientId === item.productId).first();
+        }
         if (prod) {
           const restore = item.isLoose ? (item.weightGrams || 0) / 1000 : item.qty || 0;
           await db.products.update(prod.id, {
-            stock: Math.round((Number(prod.stock) + restore) * 100) / 100,
+            stock: Math.round((Number(prod.stock || 0) + restore) * 100) / 100,
           });
         }
       }

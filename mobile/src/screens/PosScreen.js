@@ -116,6 +116,16 @@ export default function PosScreen() {
   }, [cart, shop?.gstMode]);
 
   function addPacked(p) {
+    const avail = Number(p.stock || 0);
+    if (avail <= 0) {
+      Alert.alert('Out of Stock', `${p.name} has 0 stock left.`);
+      return;
+    }
+    const existing = cart.find((i) => i.productId === p.id && !i.isLoose);
+    if (existing && existing.qty >= avail) {
+      Alert.alert('Stock Limit', `Only ${avail} ${p.unit || 'pcs'} of ${p.name} in stock.`);
+      return;
+    }
     setCart((prev) => {
       const idx = prev.findIndex((i) => i.productId === p.id && !i.isLoose);
       if (idx >= 0) {
@@ -140,7 +150,14 @@ export default function PosScreen() {
   }
 
   function addLoose(p, grams) {
+    const availKg = Number(p.stock || 0);
     const g = Math.max(10, Number(grams) || 500);
+    const existing = cart.find((i) => i.productId === p.id && i.isLoose);
+    const nextGrams = (existing ? existing.weightGrams : 0) + g;
+    if (availKg <= 0 || nextGrams / 1000 > availKg) {
+      Alert.alert('Stock Limit', `Only ${availKg} kg of ${p.name} available in stock.`);
+      return;
+    }
     setCart((prev) => {
       const idx = prev.findIndex((i) => i.productId === p.id && i.isLoose);
       if (idx >= 0) {
@@ -165,6 +182,10 @@ export default function PosScreen() {
   }
 
   function handleProductPress(p) {
+    if (Number(p.stock || 0) <= 0) {
+      Alert.alert('Out of Stock', `${p.name} is out of stock.`);
+      return;
+    }
     if (p.isLoose) {
       setLooseGrams('500');
       setLooseModalProd(p);
@@ -606,13 +627,21 @@ export default function PosScreen() {
                       </TouchableOpacity>
                       <Text style={{ fontWeight: '700', paddingHorizontal: 8 }}>{item.qty}</Text>
                       <TouchableOpacity
-                        onPress={() =>
+                        onPress={() => {
+                          if (!item.isManual) {
+                            const prod = products.find((p) => p.id === item.productId || p._id === item.productId);
+                            const avail = prod ? Number(prod.stock || 0) : Infinity;
+                            if (item.qty >= avail) {
+                              Alert.alert('Stock Limit', `Only ${avail} ${item.unit || 'pcs'} in stock.`);
+                              return;
+                            }
+                          }
                           setCart((prev) =>
                             prev.map((i) =>
                               i.lineId === item.lineId ? { ...i, qty: i.qty + 1 } : i
                             )
-                          )
-                        }
+                          );
+                        }}
                       >
                         <Plus color="#0d9488" size={14} />
                       </TouchableOpacity>

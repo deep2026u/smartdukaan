@@ -36,6 +36,8 @@ export default function DashboardScreen() {
 
   const shop = useAppStore((s) => s.shop);
   const user = useAppStore((s) => s.user);
+  const isOwner = (user?.role || 'owner') === 'owner';
+  const myCounter = String(user?.assignedCounter || shop?.counterPrefix || 'C1').toUpperCase();
   const bills = useAppStore((s) => s.bills);
   const products = useAppStore((s) => s.products);
   const customers = useAppStore((s) => s.customers);
@@ -51,7 +53,14 @@ export default function DashboardScreen() {
   const [cashNote, setCashNote] = useState('');
 
   const stats = useMemo(() => {
-    const active = bills.filter((b) => b.status !== 'returned' && b.status !== 'cancelled');
+    const active = bills.filter((b) => {
+      if (b.status === 'returned' || b.status === 'cancelled') return false;
+      if (!isOwner) {
+        const code = b.counterCode || b.invoiceNumber?.split('-')[1] || 'C1';
+        return code === myCounter;
+      }
+      return true;
+    });
     const todayStr = new Date().toISOString().slice(0, 10);
     const todayBills = active.filter((b) => (b.createdAt || '').slice(0, 10) === todayStr);
 
@@ -143,12 +152,16 @@ export default function DashboardScreen() {
     };
   }, [bills, products, customers, udhaarTxns]);
 
-  const cashInTotal = (cashEntries || [])
-    .filter((e) => e.type === 'in' || e.type === 'opening')
-    .reduce((s, e) => s + Number(e.amount || 0), 0);
-  const cashOutTotal = (cashEntries || [])
-    .filter((e) => e.type === 'out')
-    .reduce((s, e) => s + Number(e.amount || 0), 0);
+  const cashInTotal = isOwner
+    ? (cashEntries || [])
+        .filter((e) => e.type === 'in' || e.type === 'opening')
+        .reduce((s, e) => s + Number(e.amount || 0), 0)
+    : 0;
+  const cashOutTotal = isOwner
+    ? (cashEntries || [])
+        .filter((e) => e.type === 'out')
+        .reduce((s, e) => s + Number(e.amount || 0), 0)
+    : 0;
   const netDrawerCash = Math.round((stats.cashTotal + cashInTotal - cashOutTotal) * 100) / 100;
 
   const payTotal = Math.max(0, netDrawerCash) + stats.upiTotal + stats.udhaarTotal || 1;
@@ -209,20 +222,36 @@ export default function DashboardScreen() {
           </View>
 
           <View style={styles.heroStatsRow}>
-            <View style={styles.heroMiniStat}>
-              <Text style={styles.heroMiniLabel}>Est. Profit</Text>
-              <Text style={styles.heroMiniVal}>{formatINR(stats.estProfit)}</Text>
-            </View>
+            {isOwner ? (
+              <View style={styles.heroMiniStat}>
+                <Text style={styles.heroMiniLabel}>Est. Profit</Text>
+                <Text style={styles.heroMiniVal}>{formatINR(stats.estProfit)}</Text>
+              </View>
+            ) : (
+              <View style={styles.heroMiniStat}>
+                <Text style={styles.heroMiniLabel}>Cash Sales</Text>
+                <Text style={styles.heroMiniVal}>{formatINR(stats.cashTotal)}</Text>
+              </View>
+            )}
             <View style={styles.heroMiniStat}>
               <Text style={styles.heroMiniLabel}>Total Bills</Text>
               <Text style={styles.heroMiniVal}>{stats.billCount}</Text>
             </View>
-            <View style={styles.heroMiniStat}>
-              <Text style={styles.heroMiniLabel}>Udhaar Due</Text>
-              <Text style={[styles.heroMiniVal, { color: '#fbbf24' }]}>
-                {formatINR(stats.pendingUdhaar)}
-              </Text>
-            </View>
+            {isOwner ? (
+              <View style={styles.heroMiniStat}>
+                <Text style={styles.heroMiniLabel}>Udhaar Due</Text>
+                <Text style={[styles.heroMiniVal, { color: '#fbbf24' }]}>
+                  {formatINR(stats.pendingUdhaar)}
+                </Text>
+              </View>
+            ) : (
+              <View style={styles.heroMiniStat}>
+                <Text style={styles.heroMiniLabel}>UPI Sales</Text>
+                <Text style={[styles.heroMiniVal, { color: '#5eead4' }]}>
+                  {formatINR(stats.upiTotal)}
+                </Text>
+              </View>
+            )}
           </View>
         </View>
 
@@ -251,7 +280,8 @@ export default function DashboardScreen() {
           </TouchableOpacity>
         </View>
 
-        {/* Day-End Cash Drawer & Shop Expenses (Top Priority) */}
+        {/* Day-End Cash Drawer & Shop Expenses (Owner Only) */}
+        {isOwner && (
         <View style={styles.card}>
           <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
             <View style={styles.cardHeader}>
@@ -305,6 +335,7 @@ export default function DashboardScreen() {
             </View>
           ))}
         </View>
+        )}
 
         {/* Responsive 2-column grid on wide/tablet screens */}
         <View style={isWide ? styles.wideRow : styles.stackCol}>
@@ -327,7 +358,7 @@ export default function DashboardScreen() {
             </View>
 
             <View style={styles.rowBetween}>
-              <Text style={styles.rowLabel}>Cash in Drawer</Text>
+              <Text style={styles.rowLabel}>{isOwner ? 'Cash in Drawer' : 'Cash Collected'}</Text>
               <Text style={styles.rowVal}>{formatINR(netDrawerCash)}</Text>
             </View>
             <View style={styles.rowBetween}>

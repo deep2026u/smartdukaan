@@ -116,12 +116,64 @@ export default function PosBillingPage() {
   }, [products, category, debouncedSearch]);
 
   function handleProductTap(product) {
+    const avail = Number(product.stock || 0);
+    if (avail <= 0) {
+      dispatch(showToast({ message: `${product.name} is out of stock!`, type: 'error' }));
+      return;
+    }
     if (product.isLoose) {
       setEditingLineId(null);
       setLooseProduct(product);
     } else {
+      const existing = pos.items.find((i) => i.productId === product.id && !i.isLoose);
+      if (existing && existing.qty >= avail) {
+        dispatch(
+          showToast({
+            message: `Only ${avail} ${product.unit || 'pcs'} of ${product.name} available in stock!`,
+            type: 'error',
+          })
+        );
+        return;
+      }
       dispatch(addPackedItem(product));
     }
+  }
+
+  function handleCartIncrement(item) {
+    if (!item.isManual) {
+      const prod = products.find((p) => p.id === item.productId);
+      const avail = prod ? Number(prod.stock || 0) : item.availableStock;
+      if (avail !== undefined && item.qty >= avail) {
+        dispatch(
+          showToast({
+            message: `Only ${avail} ${item.unit || 'pcs'} of ${item.name} available in stock!`,
+            type: 'error',
+          })
+        );
+        return;
+      }
+    }
+    dispatch(updateItemQty({ lineId: item.lineId, delta: 1 }));
+  }
+
+  function handleOpenCheckout() {
+    for (const item of pos.items) {
+      if (item.isManual) continue;
+      const prod = products.find((p) => p.id === item.productId);
+      if (!prod) continue;
+      const avail = Number(prod.stock || 0);
+      const reqQty = item.isLoose ? Number(item.weightGrams || 0) / 1000 : Number(item.qty || 0);
+      if (avail <= 0 || reqQty > avail) {
+        dispatch(
+          showToast({
+            message: `${item.name} exceeds available stock (${avail} ${prod.unit || 'pcs'})!`,
+            type: 'error',
+          })
+        );
+        return;
+      }
+    }
+    setCheckoutOpen(true);
   }
 
   async function handleBarcodeDetected(code) {
@@ -443,7 +495,7 @@ export default function PosBillingPage() {
                       <span className="px-2.5 text-xs font-extrabold">{item.qty}</span>
                       <button
                         type="button"
-                        onClick={() => dispatch(updateItemQty({ lineId: item.lineId, delta: 1 }))}
+                        onClick={() => handleCartIncrement(item)}
                         className="p-2 text-slate-600 hover:text-teal-600 dark:text-slate-300"
                       >
                         <Plus className="h-3.5 w-3.5" />
@@ -597,7 +649,7 @@ export default function PosBillingPage() {
             <button
               type="button"
               disabled={pos.items.length === 0}
-              onClick={() => setCheckoutOpen(true)}
+              onClick={handleOpenCheckout}
               className="col-span-2 rounded-2xl bg-teal-600 py-3 text-sm font-extrabold text-white shadow-md hover:bg-teal-700 disabled:opacity-40 active:scale-[0.99] transition"
             >
               {t(lang, 'checkout')} • {formatINR(totals.grandTotal)}
