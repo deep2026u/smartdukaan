@@ -17,13 +17,14 @@ import {
   Database,
   CheckCircle2,
   Sparkles,
+  Users,
 } from 'lucide-react';
 import {
   db,
   DEFAULT_SHOP,
   clearAllLocalData,
 } from '../services/db';
-import { shopApi, subscriptionApi } from '../services/api';
+import { shopApi, subscriptionApi, staffApi } from '../services/api';
 import { setShopProfile } from '../store/authSlice';
 import { setLang, setTheme, showToast } from '../store/uiSlice';
 
@@ -31,6 +32,7 @@ const TABS = [
   { id: 'shop', label: 'Shop & UPI', icon: Store },
   { id: 'invoice', label: 'Invoice & Printer', icon: Printer },
   { id: 'gst', label: 'GST & Tax', icon: Percent },
+  { id: 'cashier_access', label: 'Cashier Access', icon: Users },
   { id: 'account', label: 'Account & Plan', icon: ShieldCheck },
   { id: 'backup', label: 'Backup & Data', icon: Database },
 ];
@@ -43,6 +45,8 @@ export default function SettingsPage() {
 
   const [activeTab, setActiveTab] = useState('shop');
   const [counts, setCounts] = useState({ products: 0, bills: 0, customers: 0 });
+  const [cashiers, setCashiers] = useState([]);
+  const [loadingCashiers, setLoadingCashiers] = useState(false);
   const isCloudConnected = Boolean(localStorage.getItem('sd_token'));
 
   const [form, setForm] = useState({
@@ -86,6 +90,15 @@ export default function SettingsPage() {
     applyShopToForm(shop);
 
     if (isCloudConnected) {
+      setLoadingCashiers(true);
+      staffApi
+        .list()
+        .then(({ data }) => {
+          setCashiers((data?.staff || []).filter((m) => m.role !== 'owner'));
+        })
+        .catch(() => {})
+        .finally(() => setLoadingCashiers(false));
+
       shopApi
         .getProfile()
         .then(async ({ data }) => {
@@ -614,6 +627,123 @@ export default function SettingsPage() {
             Save Tax Settings
           </button>
         </form>
+      )}
+
+      {/* TAB 3B: Cashier Access & Permissions */}
+      {activeTab === 'cashier_access' && (
+        <div className="rounded-3xl border border-slate-200 bg-white p-5 shadow-sm space-y-4 dark:border-slate-800 dark:bg-slate-900">
+          <div>
+            <h2 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+              <Users className="h-4 w-4 text-teal-600" />
+              Cashier Permissions (Stock, Udhaar, Dashboard)
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Turn features ON or OFF per cashier. Changes apply on both Web &amp; Mobile App.
+            </p>
+          </div>
+
+          {!isCloudConnected ? (
+            <p className="text-xs text-amber-600 font-semibold py-4">
+              Sign in online to manage cashier permissions.
+            </p>
+          ) : loadingCashiers ? (
+            <p className="text-xs text-slate-400 py-4">Loading cashiers...</p>
+          ) : cashiers.length === 0 ? (
+            <p className="text-xs text-slate-400 py-6 text-center">
+              No cashiers created yet. Add a cashier from the Staff page first.
+            </p>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+              {cashiers.map((c) => (
+                <div
+                  key={c._id}
+                  className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4 space-y-3 dark:border-slate-800 dark:bg-slate-800/40"
+                >
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <p className="text-sm font-bold text-slate-900 dark:text-white">{c.name}</p>
+                      <p className="text-[11px] font-mono text-slate-500">
+                        +91 {c.phone} • Counter {c.assignedCounter || 'C1'}
+                      </p>
+                    </div>
+                    <span
+                      className={`rounded-lg px-2 py-0.5 text-[10px] font-bold uppercase ${
+                        c.isActive
+                          ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+                          : 'bg-rose-100 text-rose-600'
+                      }`}
+                    >
+                      {c.isActive ? 'Active' : 'Disabled'}
+                    </span>
+                  </div>
+
+                  <div className="space-y-2 pt-2 border-t border-slate-200/70 dark:border-slate-700">
+                    {[
+                      { key: 'canManageProducts', label: 'Stock & Products Access' },
+                      { key: 'canManageUdhaar', label: 'Udhaar Khata Collection' },
+                      { key: 'canViewReports', label: 'View Counter Dashboard' },
+                      { key: 'canBill', label: 'POS Billing & Receipts' },
+                    ].map((perm) => {
+                      const on = Boolean(c.permissions?.[perm.key]);
+                      return (
+                        <div
+                          key={perm.key}
+                          className="flex items-center justify-between rounded-xl bg-white px-3 py-2 border border-slate-100 dark:bg-slate-900 dark:border-slate-800"
+                        >
+                          <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                            {perm.label}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              const nextPerms = {
+                                canBill: c.permissions?.canBill ?? true,
+                                canManageProducts: Boolean(c.permissions?.canManageProducts),
+                                canViewReports: Boolean(c.permissions?.canViewReports),
+                                canManageUdhaar: c.permissions?.canManageUdhaar ?? true,
+                                [perm.key]: !on,
+                              };
+                              try {
+                                await staffApi.update(c._id, { permissions: nextPerms });
+                                setCashiers((prev) =>
+                                  prev.map((item) =>
+                                    item._id === c._id ? { ...item, permissions: nextPerms } : item
+                                  )
+                                );
+                                dispatch(
+                                  showToast({
+                                    message: `${perm.label} ${!on ? 'enabled' : 'disabled'} for ${c.name}`,
+                                    type: 'success',
+                                  })
+                                );
+                              } catch (err) {
+                                dispatch(
+                                  showToast({
+                                    message: err.response?.data?.message || 'Update failed',
+                                    type: 'error',
+                                  })
+                                );
+                              }
+                            }}
+                            className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors ${
+                              on ? 'bg-teal-600' : 'bg-slate-300 dark:bg-slate-700'
+                            }`}
+                          >
+                            <span
+                              className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${
+                                on ? 'translate-x-6' : 'translate-x-1'
+                              }`}
+                            />
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
       )}
 
       {/* TAB 4: Account & Plan */}

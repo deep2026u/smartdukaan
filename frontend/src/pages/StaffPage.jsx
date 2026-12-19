@@ -220,6 +220,35 @@ export default function StaffPage() {
     }
   }
 
+  async function handleTogglePermission(member, permKey) {
+    if (!isCloud) return;
+    const current = Boolean(member.permissions?.[permKey]);
+    const nextPerms = {
+      canBill: member.permissions?.canBill ?? true,
+      canManageProducts: Boolean(member.permissions?.canManageProducts),
+      canViewReports: Boolean(member.permissions?.canViewReports),
+      canManageUdhaar: member.permissions?.canManageUdhaar ?? true,
+      [permKey]: !current,
+    };
+    try {
+      await staffApi.update(member._id, { permissions: nextPerms });
+      await loadStaffData();
+      dispatch(
+        showToast({
+          message: `Updated permissions for ${member.name}`,
+          type: 'success',
+        })
+      );
+    } catch (err) {
+      dispatch(
+        showToast({
+          message: err.response?.data?.message || 'Could not update permission',
+          type: 'error',
+        })
+      );
+    }
+  }
+
   return (
     <div className="p-4 sm:p-6 max-w-5xl mx-auto space-y-5">
       {/* Header */}
@@ -350,26 +379,39 @@ export default function StaffPage() {
                     )}
                   </div>
 
-                  {/* Permissions Pills */}
+                  {/* Interactive Permission Toggles */}
                   <div className="flex flex-wrap gap-1.5 pt-2 border-t border-slate-100 dark:border-slate-800">
-                    {m.permissions?.canBill !== false && (
-                      <span className="rounded-lg bg-slate-100 px-2 py-1 text-[10px] font-semibold text-slate-700 dark:bg-slate-800 dark:text-slate-300">
-                        POS Billing
-                      </span>
-                    )}
-                    {m.permissions?.canManageProducts && (
-                      <span className="rounded-lg bg-slate-100 px-2 py-1 text-[10px] font-semibold text-slate-700 dark:bg-slate-800 dark:text-slate-300">
-                        Products
-                      </span>
-                    )}
-                    {m.permissions?.canManageUdhaar && (
-                      <span className="rounded-lg bg-slate-100 px-2 py-1 text-[10px] font-semibold text-slate-700 dark:bg-slate-800 dark:text-slate-300">
-                        Udhaar Khata
-                      </span>
-                    )}
-                    {m.permissions?.canViewReports && (
-                      <span className="rounded-lg bg-slate-100 px-2 py-1 text-[10px] font-semibold text-slate-700 dark:bg-slate-800 dark:text-slate-300">
-                        Reports
+                    {isCashier ? (
+                      [
+                        { key: 'canBill', label: 'POS Billing' },
+                        { key: 'canManageProducts', label: 'Stock & Products' },
+                        { key: 'canManageUdhaar', label: 'Udhaar Khata' },
+                        { key: 'canViewReports', label: 'Sales Dashboard' },
+                      ].map((p) => {
+                        const enabled = Boolean(m.permissions?.[p.key]);
+                        return (
+                          <button
+                            key={p.key}
+                            type="button"
+                            onClick={() => handleTogglePermission(m, p.key)}
+                            className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[10px] font-bold border transition ${
+                              enabled
+                                ? 'border-emerald-300 bg-emerald-50 text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300'
+                                : 'border-slate-200 bg-slate-50 text-slate-400 hover:text-slate-600 dark:border-slate-700 dark:bg-slate-800/60'
+                            }`}
+                          >
+                            <span
+                              className={`h-2 w-2 rounded-full ${
+                                enabled ? 'bg-emerald-500' : 'bg-slate-300 dark:bg-slate-600'
+                              }`}
+                            />
+                            {p.label}: {enabled ? 'ON' : 'OFF'}
+                          </button>
+                        );
+                      })
+                    ) : (
+                      <span className="rounded-lg bg-teal-50 px-2.5 py-1 text-[10px] font-bold text-teal-700 dark:bg-teal-950/50 dark:text-teal-300">
+                        Full Owner Access
                       </span>
                     )}
                   </div>

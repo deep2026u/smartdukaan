@@ -26,6 +26,7 @@ import {
   CheckCircle2,
   MessageCircle,
   ShoppingBag,
+  LogOut,
 } from 'lucide-react-native';
 import { useAppStore } from '../store/useAppStore';
 import { PRODUCT_CATEGORIES } from '../utils/demoData';
@@ -34,6 +35,8 @@ import { buildWhatsAppBillUrl, formatINR } from '../utils/formatters';
 export default function PosScreen() {
   const products = useAppStore((s) => s.products);
   const shop = useAppStore((s) => s.shop);
+  const user = useAppStore((s) => s.user);
+  const logout = useAppStore((s) => s.logout);
   const customers = useAppStore((s) => s.customers);
   const createBill = useAppStore((s) => s.createBill);
   const findProductByBarcode = useAppStore((s) => s.findProductByBarcode);
@@ -320,6 +323,21 @@ export default function PosScreen() {
           <TouchableOpacity style={styles.manualBtn} onPress={() => setManualOpen(true)}>
             <Zap color="#f59e0b" size={20} />
           </TouchableOpacity>
+          {(user?.role || 'owner') !== 'owner' && (
+            <TouchableOpacity
+              style={{
+                width: 42,
+                height: 44,
+                borderRadius: 12,
+                backgroundColor: '#fef2f2',
+                alignItems: 'center',
+                justifyContent: 'center',
+              }}
+              onPress={logout}
+            >
+              <LogOut color="#ef4444" size={18} />
+            </TouchableOpacity>
+          )}
         </View>
 
         <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.catScroll}>

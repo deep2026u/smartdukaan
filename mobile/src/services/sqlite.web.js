@@ -87,6 +87,12 @@ export const sqliteDb = {
     await AsyncStorage.setItem(KEYS.PRODUCTS, JSON.stringify(next));
   },
 
+  async deleteProduct(id) {
+    const list = await readJson(KEYS.PRODUCTS, []);
+    const next = list.filter((p) => p.id !== id && p._id !== id);
+    await AsyncStorage.setItem(KEYS.PRODUCTS, JSON.stringify(next));
+  },
+
   async getBills(limit = 200) {
     const list = await readJson(KEYS.BILLS, []);
     return list.slice(0, limit);

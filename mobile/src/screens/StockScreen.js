@@ -32,6 +32,7 @@ export default function StockScreen() {
   const [loading, setLoading] = useState(false);
 
   // Stock adjustment form
+  const [prodSearch, setProdSearch] = useState('');
   const [selectedProdId, setSelectedProdId] = useState('');
   const [adjType, setAdjType] = useState('purchase');
   const [qty, setQty] = useState('');
@@ -165,23 +166,51 @@ export default function StockScreen() {
       <ScrollView contentContainerStyle={styles.container}>
         {tab === 'adjust' && (
           <View style={styles.card}>
-            <Text style={styles.label}>Select Product</Text>
+            <Text style={styles.label}>Select Product ({products.length})</Text>
+            <TextInput
+              value={prodSearch}
+              onChangeText={setProdSearch}
+              placeholder="Search product by name or barcode..."
+              style={styles.input}
+            />
             <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
-              {products.slice(0, 30).map((p) => {
-                const pid = p._id || p.id;
-                const active = pid === selectedProdId;
-                return (
-                  <TouchableOpacity
-                    key={p.id}
-                    onPress={() => setSelectedProdId(pid)}
-                    style={[styles.prodChip, active && styles.prodChipActive]}
-                  >
-                    <Text style={[styles.prodChipText, active && { color: '#fff' }]}>
-                      {p.emoji} {p.name} ({p.stock})
-                    </Text>
-                  </TouchableOpacity>
-                );
-              })}
+              {products
+                .filter((p) => {
+                  const q = prodSearch.trim().toLowerCase();
+                  if (!q) return true;
+                  return (
+                    (p.name || '').toLowerCase().includes(q) ||
+                    (p.barcode || '').toLowerCase().includes(q) ||
+                    (p.sku || '').toLowerCase().includes(q)
+                  );
+                })
+                .slice(0, 40)
+                .map((p) => {
+                  const pid = p._id || p.id;
+                  const active = pid === selectedProdId;
+                  const isLow = Number(p.stock || 0) <= Number(p.minStock || 5);
+                  return (
+                    <TouchableOpacity
+                      key={p.id || pid}
+                      onPress={() => setSelectedProdId(pid)}
+                      style={[
+                        styles.prodChip,
+                        isLow && !active && { borderColor: '#f59e0b', backgroundColor: '#fffbeb' },
+                        active && styles.prodChipActive,
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.prodChipText,
+                          isLow && !active && { color: '#b45309' },
+                          active && { color: '#fff' },
+                        ]}
+                      >
+                        {p.emoji || '📦'} {p.name} ({p.stock ?? 0})
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
             </ScrollView>
 
             <Text style={styles.label}>Movement Type</Text>

@@ -185,7 +185,9 @@ export default function DashboardScreen() {
           <View style={{ flex: 1 }}>
             <Text style={styles.title}>{shop?.name || 'SmartDukaan'}</Text>
             <Text style={styles.sub}>
-              {user?.name || 'Owner'} • Counter {shop?.counterPrefix || 'C1'}
+              {isOwner
+                ? `${user?.name || 'Owner'} • Owner`
+                : `${user?.name || 'Cashier'} • Counter ${myCounter}`}
             </Text>
           </View>
           <View style={styles.offlineBadge}>

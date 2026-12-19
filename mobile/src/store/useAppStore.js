@@ -184,6 +184,19 @@ export const useAppStore = create((set, get) => ({
     return saved;
   },
 
+  async deleteProduct(product) {
+    const token = await AsyncStorage.getItem(TOKEN_KEY);
+    if (token && (product?._id || /^[0-9a-fA-F]{24}$/.test(String(product?.id || '')))) {
+      try {
+        await mobileApi.deleteProduct(product._id || product.id);
+      } catch {
+        // delete locally anyway
+      }
+    }
+    await sqliteDb.deleteProduct(product.id);
+    await get().reloadFromSqlite();
+  },
+
   async bulkSaveProducts(productsList = []) {
     if (!productsList.length) return { savedCount: 0, syncedToCloud: false };
     const now = Date.now();

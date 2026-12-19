@@ -25,6 +25,7 @@ export const mobileApi = {
   listProducts: (params) => api.get('/products', { params }),
   saveProduct: (product) =>
     product._id ? api.put(`/products/${product._id}`, product) : api.post('/products', product),
+  deleteProduct: (id) => api.delete(`/products/${id}`),
   bulkImportProducts: (products) => api.post('/products/bulk-import', { products }),
   listBills: () => api.get('/bills'),
   syncBills: (bills) => api.post('/bills/sync', { bills }),

@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from 'react';
-import { View, Text, FlatList, TouchableOpacity, StyleSheet, Linking, Alert } from 'react-native';
+import { View, Text, FlatList, TouchableOpacity, StyleSheet, Linking, Alert, Platform, Share } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { RefreshCw, MessageCircle, RotateCcw } from 'lucide-react-native';
+import { RefreshCw, MessageCircle, RotateCcw, Printer } from 'lucide-react-native';
 import { useAppStore } from '../store/useAppStore';
 import { buildWhatsAppBillUrl, formatDateTime, formatINR } from '../utils/formatters';
 
@@ -15,6 +15,7 @@ export default function BillsScreen() {
 
   const [tab, setTab] = useState('bills'); // 'bills' | 'daily'
   const [reportMode, setReportMode] = useState('day'); // 'day' | 'month'
+  const [selectedDate, setSelectedDate] = useState(null); // optional YYYY-MM-DD from tapping a day row
   const pendingCount = bills.filter((b) => b.syncStatus === 'pending').length;
 
   const dailyHistory = useMemo(() => {
@@ -68,8 +69,9 @@ export default function BillsScreen() {
       if (p._id) prodMap.set(p._id, p);
     }
     const todayIso = new Date().toISOString().slice(0, 10);
-    const monthIso = todayIso.slice(0, 7);
-    const prefix = reportMode === 'day' ? todayIso : monthIso;
+    const activeDayIso = selectedDate || todayIso;
+    const monthIso = activeDayIso.slice(0, 7);
+    const prefix = reportMode === 'day' ? activeDayIso : monthIso;
 
     let sales = 0;
     let profit = 0;
@@ -96,7 +98,12 @@ export default function BillsScreen() {
       .reduce((s, ce) => s + Number(ce.amount || 0), 0);
     const cleanProfit = Math.max(0, Math.round(profit));
     return {
-      label: reportMode === 'day' ? `Today (${todayIso})` : `Month (${monthIso})`,
+      label:
+        reportMode === 'day'
+          ? selectedDate
+            ? `Date (${activeDayIso})`
+            : `Today (${activeDayIso})`
+          : `Month (${monthIso})`,
       bills: count,
       units,
       sales: Math.round(sales),
@@ -104,10 +111,10 @@ export default function BillsScreen() {
       expenses: Math.round(expenses),
       netProfit: Math.round(cleanProfit - expenses),
     };
-  }, [bills, products, cashEntries, reportMode]);
+  }, [bills, products, cashEntries, reportMode, selectedDate]);
 
-  function sendPeriodWhatsApp() {
-    const text = [
+  function buildReportText() {
+    return [
       `*${shop?.name || 'SmartDukaan Store'} — ${reportMode === 'day' ? 'Daily' : 'Monthly'} Report*`,
       `Period: ${periodReport.label}`,
       `Bills: ${periodReport.bills} | Products Sold: ${periodReport.units}`,
@@ -118,7 +125,58 @@ export default function BillsScreen() {
     ]
       .filter(Boolean)
       .join('\n');
-    Linking.openURL(`https://wa.me/?text=${encodeURIComponent(text)}`);
+  }
+
+  function sendPeriodWhatsApp() {
+    Linking.openURL(`https://wa.me/?text=${encodeURIComponent(buildReportText())}`);
+  }
+
+  async function handleExportReport() {
+    const plainText = buildReportText().replace(/\*/g, '');
+    if (Platform.OS === 'web' && typeof window !== 'undefined') {
+      const win = window.open('', '_blank', 'width=640,height=720');
+      if (win) {
+        win.document.write(`
+          <html>
+            <head>
+              <title>${shop?.name || 'SmartDukaan'} Report - ${periodReport.label}</title>
+              <style>
+                body { font-family: Arial, sans-serif; padding: 28px; color: #0f172a; }
+                h2 { margin: 0 0 6px; color: #063b36; }
+                .sub { color: #64748b; font-size: 13px; margin-bottom: 18px; }
+                table { width: 100%; border-collapse: collapse; margin-top: 12px; }
+                td { padding: 10px 8px; border-bottom: 1px solid #e2e8f0; font-size: 14px; }
+                td.val { text-align: right; font-weight: 700; }
+                .net { color: #059669; font-size: 16px; }
+              </style>
+            </head>
+            <body>
+              <h2>${shop?.name || 'SmartDukaan Store'}</h2>
+              <div class="sub">${reportMode === 'day' ? 'Daily' : 'Monthly'} Sales &amp; Profit Report • ${periodReport.label}</div>
+              <table>
+                <tr><td>Total Bills</td><td class="val">${periodReport.bills}</td></tr>
+                <tr><td>Products Sold</td><td class="val">${periodReport.units}</td></tr>
+                <tr><td>Total Sales</td><td class="val">${formatINR(periodReport.sales)}</td></tr>
+                <tr><td>Estimated Profit</td><td class="val">${formatINR(periodReport.profit)}</td></tr>
+                <tr><td>Expenses</td><td class="val">-${formatINR(periodReport.expenses)}</td></tr>
+                <tr><td><strong>Net Profit</strong></td><td class="val net">${formatINR(periodReport.netProfit)}</td></tr>
+              </table>
+              <script>window.onload = function(){ window.print(); };</script>
+            </body>
+          </html>
+        `);
+        win.document.close();
+        return;
+      }
+    }
+    try {
+      await Share.share({
+        title: `${shop?.name || 'SmartDukaan'} Report (${periodReport.label})`,
+        message: plainText,
+      });
+    } catch {
+      Alert.alert('Share Cancelled', 'Could not open share sheet.');
+    }
   }
 
   async function handleSync() {
@@ -239,7 +297,10 @@ export default function BillsScreen() {
                 ].map((m) => (
                   <TouchableOpacity
                     key={m.id}
-                    onPress={() => setReportMode(m.id)}
+                    onPress={() => {
+                      if (m.id === 'day') setSelectedDate(null);
+                      setReportMode(m.id);
+                    }}
                     style={[
                       styles.tabBtn,
                       { backgroundColor: reportMode === m.id ? '#0f172a' : '#f1f5f9' },
@@ -266,23 +327,44 @@ export default function BillsScreen() {
                   Net Profit: {formatINR(periodReport.netProfit)}
                 </Text>
               </View>
-              <TouchableOpacity
-                onPress={sendPeriodWhatsApp}
-                style={{
-                  flexDirection: 'row',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  gap: 6,
-                  backgroundColor: '#16a34a',
-                  paddingVertical: 10,
-                  borderRadius: 12,
-                }}
-              >
-                <MessageCircle color="#fff" size={16} />
-                <Text style={{ color: '#fff', fontWeight: '800', fontSize: 13 }}>
-                  Send {reportMode === 'day' ? 'Day' : 'Month'} Report on WhatsApp
-                </Text>
-              </TouchableOpacity>
+              <View style={{ flexDirection: 'row', gap: 8 }}>
+                <TouchableOpacity
+                  onPress={sendPeriodWhatsApp}
+                  style={{
+                    flex: 1,
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: 6,
+                    backgroundColor: '#16a34a',
+                    paddingVertical: 10,
+                    borderRadius: 12,
+                  }}
+                >
+                  <MessageCircle color="#fff" size={16} />
+                  <Text style={{ color: '#fff', fontWeight: '800', fontSize: 12 }}>
+                    WhatsApp {reportMode === 'day' ? 'Day' : 'Month'}
+                  </Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  onPress={handleExportReport}
+                  style={{
+                    flex: 1,
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: 6,
+                    backgroundColor: '#0f172a',
+                    paddingVertical: 10,
+                    borderRadius: 12,
+                  }}
+                >
+                  <Printer color="#fff" size={16} />
+                  <Text style={{ color: '#fff', fontWeight: '800', fontSize: 12 }}>
+                    {Platform.OS === 'web' ? 'PDF / Print' : 'PDF / Share'}
+                  </Text>
+                </TouchableOpacity>
+              </View>
             </View>
           }
           ListEmptyComponent={
@@ -290,23 +372,36 @@ export default function BillsScreen() {
               No daily sales recorded yet.
             </Text>
           }
-          renderItem={({ item }) => (
-            <View style={styles.card}>
-              <View style={{ flex: 1 }}>
-                <Text style={styles.inv}>{item.date}</Text>
-                <Text style={styles.meta}>
-                  {item.bills} bill(s) • Est. Profit: {formatINR(item.profit)}
-                  {item.expenses > 0 ? ` • Exp: -${formatINR(item.expenses)}` : ''}
-                </Text>
-              </View>
-              <View style={{ alignItems: 'flex-end' }}>
-                <Text style={styles.total}>{formatINR(item.sales)}</Text>
-                <Text style={{ fontSize: 11, fontWeight: '800', color: item.netProfit >= 0 ? '#059669' : '#dc2626' }}>
-                  Net: {formatINR(item.netProfit)}
-                </Text>
-              </View>
-            </View>
-          )}
+          renderItem={({ item }) => {
+            const isSelected = selectedDate === item.date && reportMode === 'day';
+            return (
+              <TouchableOpacity
+                activeOpacity={0.75}
+                onPress={() => {
+                  setSelectedDate(item.date);
+                  setReportMode('day');
+                }}
+                style={[
+                  styles.card,
+                  isSelected && { borderColor: '#0d9488', backgroundColor: '#f0fdfa' },
+                ]}
+              >
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.inv}>{item.date}</Text>
+                  <Text style={styles.meta}>
+                    {item.bills} bill(s) • Est. Profit: {formatINR(item.profit)}
+                    {item.expenses > 0 ? ` • Exp: -${formatINR(item.expenses)}` : ''}
+                  </Text>
+                </View>
+                <View style={{ alignItems: 'flex-end' }}>
+                  <Text style={styles.total}>{formatINR(item.sales)}</Text>
+                  <Text style={{ fontSize: 11, fontWeight: '800', color: item.netProfit >= 0 ? '#059669' : '#dc2626' }}>
+                    Net: {formatINR(item.netProfit)}
+                  </Text>
+                </View>
+              </TouchableOpacity>
+            );
+          }}
         />
       )}
     </SafeAreaView>

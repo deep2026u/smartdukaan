@@ -241,6 +241,11 @@ export const sqliteDb = {
     ]);
   },
 
+  async deleteProduct(id) {
+    const db = await getDb();
+    await db.runAsync('DELETE FROM products WHERE id = ? OR _id = ?', [id, id]);
+  },
+
   async getBills(limit = 200) {
     const db = await getDb();
     const rows = await db.getAllAsync('SELECT * FROM bills ORDER BY createdAt DESC LIMIT ?', [limit]);

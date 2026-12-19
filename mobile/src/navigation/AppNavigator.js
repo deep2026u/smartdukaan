@@ -30,7 +30,13 @@ export default function AppNavigator() {
     return <LoginScreen />;
   }
 
-  const initialRoute = (user?.role || 'owner') === 'owner' ? 'Dashboard' : 'POS';
+  const isOwner = (user?.role || 'owner') === 'owner';
+  const perms = user?.permissions || {};
+  const canViewDashboard = isOwner || Boolean(perms.canViewReports);
+  const canManageProducts = isOwner || Boolean(perms.canManageProducts);
+  const canManageUdhaar = isOwner || Boolean(perms.canManageUdhaar);
+
+  const initialRoute = isOwner ? 'Dashboard' : 'POS';
 
   return (
     <NavigationContainer>
@@ -47,18 +53,20 @@ export default function AppNavigator() {
             borderTopColor: '#e2e8f0',
           },
           tabBarLabelStyle: {
-            fontSize: 11,
+            fontSize: 10,
             fontWeight: '700',
           },
         }}
       >
-        <Tab.Screen
-          name="Dashboard"
-          component={DashboardScreen}
-          options={{
-            tabBarIcon: ({ color, size }) => <LayoutDashboard color={color} size={size} />,
-          }}
-        />
+        {canViewDashboard && (
+          <Tab.Screen
+            name="Dashboard"
+            component={DashboardScreen}
+            options={{
+              tabBarIcon: ({ color, size }) => <LayoutDashboard color={color} size={size} />,
+            }}
+          />
+        )}
         <Tab.Screen
           name="POS"
           component={PosScreen}
@@ -67,27 +75,33 @@ export default function AppNavigator() {
             tabBarIcon: ({ color, size }) => <ShoppingCart color={color} size={size} />,
           }}
         />
-        <Tab.Screen
-          name="Products"
-          component={ProductsScreen}
-          options={{
-            tabBarIcon: ({ color, size }) => <Package color={color} size={size} />,
-          }}
-        />
-        <Tab.Screen
-          name="Stock"
-          component={StockScreen}
-          options={{
-            tabBarIcon: ({ color, size }) => <Boxes color={color} size={size} />,
-          }}
-        />
-        <Tab.Screen
-          name="Udhaar"
-          component={CustomersScreen}
-          options={{
-            tabBarIcon: ({ color, size }) => <BookOpen color={color} size={size} />,
-          }}
-        />
+        {canManageProducts && (
+          <Tab.Screen
+            name="Products"
+            component={ProductsScreen}
+            options={{
+              tabBarIcon: ({ color, size }) => <Package color={color} size={size} />,
+            }}
+          />
+        )}
+        {canManageProducts && (
+          <Tab.Screen
+            name="Stock"
+            component={StockScreen}
+            options={{
+              tabBarIcon: ({ color, size }) => <Boxes color={color} size={size} />,
+            }}
+          />
+        )}
+        {canManageUdhaar && (
+          <Tab.Screen
+            name="Udhaar"
+            component={CustomersScreen}
+            options={{
+              tabBarIcon: ({ color, size }) => <BookOpen color={color} size={size} />,
+            }}
+          />
+        )}
         <Tab.Screen
           name="Bills"
           component={BillsScreen}
