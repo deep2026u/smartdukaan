@@ -10,7 +10,7 @@ import {
   Package,
   Camera,
 } from 'lucide-react';
-import { db } from '../services/db';
+import { db, pullLatestFromCloud } from '../services/db';
 import { productApi } from '../services/api';
 import { PRODUCT_CATEGORIES } from '../utils/demoData';
 import { formatINR } from '../utils/formatters';
@@ -34,13 +34,20 @@ export default function ProductsPage() {
   const [csvOpen, setCsvOpen] = useState(false);
   const [scanPageOpen, setScanPageOpen] = useState(false);
 
-  async function loadProducts() {
+  async function loadProducts(shouldPull = false) {
     const all = await db.products.toArray();
     setProducts(all);
+    if (shouldPull && navigator.onLine && localStorage.getItem('sd_token')) {
+      const res = await pullLatestFromCloud().catch(() => null);
+      if (res?.pulled) {
+        const fresh = await db.products.toArray();
+        setProducts(fresh);
+      }
+    }
   }
 
   useEffect(() => {
-    loadProducts();
+    loadProducts(true);
   }, []);
 
   const filtered = useMemo(() => {

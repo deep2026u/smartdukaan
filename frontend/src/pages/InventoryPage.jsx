@@ -11,7 +11,7 @@ import {
   History,
   X,
 } from 'lucide-react';
-import { db } from '../services/db';
+import { db, pullLatestFromCloud } from '../services/db';
 import { inventoryApi } from '../services/api';
 import { formatDateTime, formatINR } from '../utils/formatters';
 import { showToast } from '../store/uiSlice';
@@ -52,10 +52,13 @@ export default function InventoryPage() {
 
     if (isCloud && navigator.onLine) {
       try {
-        const [supRes, movRes] = await Promise.all([
+        const [, supRes, movRes] = await Promise.all([
+          pullLatestFromCloud().catch(() => null),
           inventoryApi.listSuppliers(),
           inventoryApi.listMovements(),
         ]);
+        const freshProds = await db.products.toArray();
+        setProducts(freshProds);
         if (supRes.data?.suppliers) {
           const mapped = supRes.data.suppliers.map((s) => ({ ...s, id: s._id }));
           await db.suppliers.bulkPut(mapped);

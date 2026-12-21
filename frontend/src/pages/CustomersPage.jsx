@@ -13,7 +13,7 @@ import {
   ArrowDownLeft,
   ArrowUpRight,
 } from 'lucide-react';
-import { db, dedupeCustomersAndBills } from '../services/db';
+import { db, dedupeCustomersAndBills, pullLatestFromCloud } from '../services/db';
 import { customerApi } from '../services/api';
 import { formatDateTime, formatINR } from '../utils/formatters';
 import { showToast } from '../store/uiSlice';
@@ -39,15 +39,25 @@ export default function CustomersPage() {
   const [ledgerCustomer, setLedgerCustomer] = useState(null);
   const [ledgerTxns, setLedgerTxns] = useState([]);
 
-  async function loadCustomers() {
+  async function loadCustomers(shouldPull = false) {
     await dedupeCustomersAndBills();
     const all = await db.customers.toArray();
     all.sort((a, b) => (b.udhaarBalance || 0) - (a.udhaarBalance || 0));
     setCustomers(all);
+
+    if (shouldPull && navigator.onLine && localStorage.getItem('sd_token')) {
+      const res = await pullLatestFromCloud().catch(() => null);
+      if (res?.pulled) {
+        await dedupeCustomersAndBills();
+        const fresh = await db.customers.toArray();
+        fresh.sort((a, b) => (b.udhaarBalance || 0) - (a.udhaarBalance || 0));
+        setCustomers(fresh);
+      }
+    }
   }
 
   useEffect(() => {
-    loadCustomers();
+    loadCustomers(true);
   }, []);
 
   const stats = useMemo(() => {
