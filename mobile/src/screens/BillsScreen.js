@@ -1,9 +1,11 @@
 import React, { useMemo, useState } from 'react';
-import { View, Text, FlatList, TouchableOpacity, StyleSheet, Linking, Alert, Platform, Share } from 'react-native';
+import { View, Text, TextInput, FlatList, TouchableOpacity, StyleSheet, Linking, Alert, Platform, Share } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { RefreshCw, MessageCircle, RotateCcw, Printer } from 'lucide-react-native';
+import { RefreshCw, MessageCircle, RotateCcw, Printer, Search, X } from 'lucide-react-native';
 import { useAppStore } from '../store/useAppStore';
 import { buildWhatsAppBillUrl, formatDateTime, formatINR } from '../utils/formatters';
+
+const BILLS_PER_PAGE = 10;
 
 export default function BillsScreen() {
   const bills = useAppStore((s) => s.bills);
@@ -16,7 +18,27 @@ export default function BillsScreen() {
   const [tab, setTab] = useState('bills'); // 'bills' | 'daily'
   const [reportMode, setReportMode] = useState('day'); // 'day' | 'month'
   const [selectedDate, setSelectedDate] = useState(null); // optional YYYY-MM-DD from tapping a day row
+  const [search, setSearch] = useState('');
+  const [page, setPage] = useState(1);
   const pendingCount = bills.filter((b) => b.syncStatus === 'pending').length;
+
+  const filteredBills = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return bills;
+    return bills.filter((b) => {
+      const inv = (b.invoiceNumber || '').toLowerCase();
+      const cname = (b.customer?.name || '').toLowerCase();
+      const cphone = (b.customer?.phone || '').toLowerCase();
+      return inv.includes(q) || cname.includes(q) || cphone.includes(q);
+    });
+  }, [bills, search]);
+
+  const totalPages = Math.max(1, Math.ceil(filteredBills.length / BILLS_PER_PAGE));
+  const safePage = Math.min(page, totalPages);
+  const paginatedBills = useMemo(
+    () => filteredBills.slice((safePage - 1) * BILLS_PER_PAGE, safePage * BILLS_PER_PAGE),
+    [filteredBills, safePage]
+  );
 
   const dailyHistory = useMemo(() => {
     const prodMap = new Map();
@@ -236,9 +258,89 @@ export default function BillsScreen() {
 
       {tab === 'bills' ? (
         <FlatList
-          data={bills}
+          data={paginatedBills}
           keyExtractor={(i) => i.id}
           contentContainerStyle={{ padding: 14, gap: 10 }}
+          ListHeaderComponent={
+            <View
+              style={{
+                flexDirection: 'row',
+                alignItems: 'center',
+                gap: 8,
+                backgroundColor: '#fff',
+                borderWidth: 1,
+                borderColor: '#e2e8f0',
+                borderRadius: 12,
+                paddingHorizontal: 12,
+                paddingVertical: 8,
+              }}
+            >
+              <Search color="#94a3b8" size={16} />
+              <TextInput
+                value={search}
+                onChangeText={(txt) => {
+                  setSearch(txt);
+                  setPage(1);
+                }}
+                placeholder="Search invoice #, customer, or mobile..."
+                placeholderTextColor="#94a3b8"
+                style={{ flex: 1, fontSize: 13, color: '#0f172a', paddingVertical: 2 }}
+              />
+              {search.length > 0 && (
+                <TouchableOpacity
+                  onPress={() => {
+                    setSearch('');
+                    setPage(1);
+                  }}
+                >
+                  <X color="#64748b" size={16} />
+                </TouchableOpacity>
+              )}
+            </View>
+          }
+          ListFooterComponent={
+            filteredBills.length > BILLS_PER_PAGE ? (
+              <View style={styles.paginationBox}>
+                <Text style={styles.pageMeta}>
+                  Page {safePage} of {totalPages} • {filteredBills.length} bills
+                </Text>
+                <View style={styles.pageBtnRow}>
+                  <TouchableOpacity
+                    disabled={safePage <= 1}
+                    onPress={() => setPage((p) => Math.max(1, p - 1))}
+                    style={[styles.pageBtn, safePage <= 1 && styles.pageBtnDisabled]}
+                  >
+                    <Text style={styles.pageBtnText}>Prev</Text>
+                  </TouchableOpacity>
+                  {Array.from({ length: totalPages }, (_, idx) => idx + 1)
+                    .filter((p) => p === 1 || p === totalPages || Math.abs(p - safePage) <= 1)
+                    .map((p) => (
+                      <TouchableOpacity
+                        key={p}
+                        onPress={() => setPage(p)}
+                        style={[styles.pageBtn, p === safePage && styles.pageBtnActive]}
+                      >
+                        <Text style={[styles.pageBtnText, p === safePage && { color: '#fff' }]}>
+                          {p}
+                        </Text>
+                      </TouchableOpacity>
+                    ))}
+                  <TouchableOpacity
+                    disabled={safePage >= totalPages}
+                    onPress={() => setPage((p) => Math.min(totalPages, p + 1))}
+                    style={[styles.pageBtn, safePage >= totalPages && styles.pageBtnDisabled]}
+                  >
+                    <Text style={styles.pageBtnText}>Next</Text>
+                  </TouchableOpacity>
+                </View>
+              </View>
+            ) : null
+          }
+          ListEmptyComponent={
+            <Text style={{ textAlign: 'center', color: '#94a3b8', paddingVertical: 30 }}>
+              No matching bills found.
+            </Text>
+          }
           renderItem={({ item }) => (
             <View style={styles.card}>
               <View style={{ flex: 1 }}>
@@ -425,4 +527,11 @@ const styles = StyleSheet.create({
   meta: { fontSize: 11, color: '#64748b', marginTop: 4 },
   total: { fontSize: 16, fontWeight: '800', color: '#0d9488' },
   waBtn: { backgroundColor: '#dcfce7', padding: 8, borderRadius: 10 },
+  paginationBox: { marginTop: 6, padding: 12, borderRadius: 14, backgroundColor: '#fff', borderWidth: 1, borderColor: '#e2e8f0', alignItems: 'center', gap: 8 },
+  pageMeta: { fontSize: 11, fontWeight: '700', color: '#64748b' },
+  pageBtnRow: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: 6 },
+  pageBtn: { paddingHorizontal: 11, paddingVertical: 7, borderRadius: 10, borderWidth: 1, borderColor: '#cbd5e1', backgroundColor: '#f8fafc' },
+  pageBtnActive: { backgroundColor: '#0d9488', borderColor: '#0d9488' },
+  pageBtnDisabled: { opacity: 0.4 },
+  pageBtnText: { fontSize: 12, fontWeight: '800', color: '#0f172a' },
 });

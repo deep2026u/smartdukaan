@@ -5,6 +5,9 @@ const shopSchema = new mongoose.Schema(
     businessId: { type: String, required: true, unique: true, index: true },
     name: { type: String, required: true, trim: true },
     address: { type: String, default: '' },
+    city: { type: String, default: '' },
+    email: { type: String, lowercase: true, trim: true, default: '' },
+    category: { type: String, default: 'Kirana & Grocery' },
     phone: { type: String, required: true, unique: true },
     gstin: { type: String, default: '', uppercase: true },
     upiId: { type: String, default: '' },
@@ -21,10 +24,14 @@ const shopSchema = new mongoose.Schema(
     defaultGstPercent: { type: Number, default: 0 },
     stateName: { type: String, default: '' },
     // MVP 3 Subscription & Trial fields
-    plan: { type: String, enum: ['trial', 'starter', 'pro'], default: 'trial' },
+    plan: {
+      type: String,
+      enum: ['trial', 'starter', 'pro', 'free', 'basic', 'premium', 'enterprise'],
+      default: 'trial',
+    },
     subscriptionStatus: {
       type: String,
-      enum: ['active', 'expired', 'suspended'],
+      enum: ['active', 'expired', 'suspended', 'pending', 'cancelled', 'trial'],
       default: 'active',
     },
     trialEndsAt: {

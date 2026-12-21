@@ -140,7 +140,7 @@ export async function listActivityLogs(req, res, next) {
   try {
     const logs = await ActivityLog.find({ businessId: req.businessId })
       .sort({ createdAt: -1 })
-      .limit(100);
+      .limit(300);
     res.json({ logs });
   } catch (err) {
     next(err);

@@ -14,6 +14,7 @@ import {
   User,
   Edit3,
   Trash2,
+  CalendarDays,
 } from 'lucide-react';
 import { staffApi } from '../services/api';
 import { formatDateTime } from '../utils/formatters';
@@ -39,10 +40,13 @@ export default function StaffPage() {
   const currentUser = useSelector((s) => s.auth.user);
   const isCloud = Boolean(localStorage.getItem('sd_token'));
 
-  const [tab, setTab] = useState('staff'); // 'staff' | 'activity'
+  const [tab, setTab] = useState('staff'); // 'staff' | 'attendance' | 'activity'
   const [staff, setStaff] = useState([]);
   const [logs, setLogs] = useState([]);
   const [loading, setLoading] = useState(false);
+  const [attendanceDate, setAttendanceDate] = useState(() =>
+    new Date().toISOString().slice(0, 10)
+  );
 
   const [modalOpen, setModalOpen] = useState(false);
   const [editingMember, setEditingMember] = useState(null);
@@ -325,11 +329,11 @@ export default function StaffPage() {
         </div>
       )}
 
-      <div className="flex items-center gap-2">
+      <div className="flex items-center gap-2 flex-wrap">
         <button
           type="button"
           onClick={() => setTab('staff')}
-          className={`flex items-center gap-1.5 rounded-2xl px-4 py-2.5 text-xs font-bold transition ${
+          className={`flex items-center gap-1.5 rounded-2xl px-4 py-2.5 text-xs font-bold transition cursor-pointer ${
             tab === 'staff'
               ? 'bg-slate-900 text-white dark:bg-teal-600'
               : 'bg-white border border-slate-200 text-slate-600 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300'
@@ -340,8 +344,20 @@ export default function StaffPage() {
         </button>
         <button
           type="button"
+          onClick={() => setTab('attendance')}
+          className={`flex items-center gap-1.5 rounded-2xl px-4 py-2.5 text-xs font-bold transition cursor-pointer ${
+            tab === 'attendance'
+              ? 'bg-slate-900 text-white dark:bg-teal-600'
+              : 'bg-white border border-slate-200 text-slate-600 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300'
+          }`}
+        >
+          <CalendarDays className="h-4 w-4" />
+          Attendance
+        </button>
+        <button
+          type="button"
           onClick={() => setTab('activity')}
-          className={`flex items-center gap-1.5 rounded-2xl px-4 py-2.5 text-xs font-bold transition ${
+          className={`flex items-center gap-1.5 rounded-2xl px-4 py-2.5 text-xs font-bold transition cursor-pointer ${
             tab === 'activity'
               ? 'bg-slate-900 text-white dark:bg-teal-600'
               : 'bg-white border border-slate-200 text-slate-600 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300'
@@ -471,6 +487,136 @@ export default function StaffPage() {
             })
           )}
         </div>
+      ) : tab === 'attendance' ? (
+        (() => {
+          const dayLogins = logs.filter(
+            (l) => l.action === 'USER_LOGIN' && (l.createdAt || '').slice(0, 10) === attendanceDate
+          );
+          const rows = staff.map((member) => {
+            const memberLogins = dayLogins
+              .filter((l) => String(l.userId) === String(member._id))
+              .sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt));
+            return {
+              member,
+              present: memberLogins.length > 0,
+              loginCount: memberLogins.length,
+              firstLogin: memberLogins[0]?.createdAt || null,
+              lastLogin: memberLogins[memberLogins.length - 1]?.createdAt || null,
+            };
+          });
+          const presentCount = rows.filter((r) => r.present).length;
+          const absentCount = rows.length - presentCount;
+          const last7 = Array.from({ length: 7 }, (_, i) => {
+            const d = new Date();
+            d.setDate(d.getDate() - i);
+            return d.toISOString().slice(0, 10);
+          });
+
+          return (
+            <div className="space-y-4">
+              {/* Date Selector & Quick 7 Days */}
+              <div className="rounded-2xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900 space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div>
+                    <h2 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                      <CalendarDays className="h-4 w-4 text-teal-600" />
+                      Staff Login Attendance
+                    </h2>
+                    <p className="text-xs text-slate-500">
+                      Present / Absent status tracked automatically by daily login info
+                    </p>
+                  </div>
+                  <input
+                    type="date"
+                    value={attendanceDate}
+                    onChange={(e) => setAttendanceDate(e.target.value)}
+                    className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-bold text-slate-800 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                  />
+                </div>
+                <div className="flex gap-1.5 flex-wrap">
+                  {last7.map((iso) => (
+                    <button
+                      key={iso}
+                      type="button"
+                      onClick={() => setAttendanceDate(iso)}
+                      className={`rounded-xl px-2.5 py-1.5 text-[11px] font-bold transition cursor-pointer ${
+                        attendanceDate === iso
+                          ? 'bg-teal-600 text-white'
+                          : 'bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300'
+                      }`}
+                    >
+                      {new Date(iso + 'T00:00:00').toLocaleDateString('en-IN', {
+                        day: '2-digit',
+                        month: 'short',
+                      })}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Summary KPIs */}
+              <div className="grid grid-cols-3 gap-3">
+                <div className="rounded-2xl border border-emerald-200 bg-emerald-50/60 p-3.5 dark:border-emerald-900/50 dark:bg-emerald-950/30">
+                  <p className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">Present</p>
+                  <p className="text-2xl font-extrabold text-emerald-600">{presentCount}</p>
+                </div>
+                <div className="rounded-2xl border border-rose-200 bg-rose-50/60 p-3.5 dark:border-rose-900/50 dark:bg-rose-950/30">
+                  <p className="text-[11px] font-semibold text-rose-700 dark:text-rose-300">Absent</p>
+                  <p className="text-2xl font-extrabold text-rose-600">{absentCount}</p>
+                </div>
+                <div className="rounded-2xl border border-slate-200 bg-white p-3.5 dark:border-slate-800 dark:bg-slate-900">
+                  <p className="text-[11px] font-semibold text-slate-500">Total Staff</p>
+                  <p className="text-2xl font-extrabold text-slate-900 dark:text-white">{rows.length}</p>
+                </div>
+              </div>
+
+              {/* Attendance List */}
+              <div className="rounded-2xl border border-slate-200 bg-white divide-y divide-slate-100 dark:border-slate-800 dark:bg-slate-900 dark:divide-slate-800">
+                {rows.length === 0 ? (
+                  <p className="py-10 text-center text-xs text-slate-400">No staff found.</p>
+                ) : (
+                  rows.map(({ member, present, loginCount, firstLogin, lastLogin }) => (
+                    <div
+                      key={member._id}
+                      className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-4 text-xs"
+                    >
+                      <div className="space-y-0.5">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="font-bold text-sm text-slate-900 dark:text-white">
+                            {member.name}
+                          </span>
+                          <span className="rounded-md bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                            {member.role === 'owner'
+                              ? 'OWNER'
+                              : `COUNTER ${member.assignedCounter || 'C1'}`}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-slate-500">
+                          {member.phone}
+                          {present && firstLogin
+                            ? ` • First login: ${formatDateTime(firstLogin)}${
+                                loginCount > 1 ? ` • Last: ${formatDateTime(lastLogin)} (${loginCount}x)` : ''
+                              }`
+                            : ' • No login recorded on this date'}
+                        </p>
+                      </div>
+                      <span
+                        className={`inline-flex items-center gap-1 self-start sm:self-center rounded-full px-3 py-1 text-[11px] font-extrabold ${
+                          present
+                            ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+                            : 'bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300'
+                        }`}
+                      >
+                        {present ? <UserCheck className="h-3.5 w-3.5" /> : <UserX className="h-3.5 w-3.5" />}
+                        {present ? 'Present' : 'Absent'}
+                      </span>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          );
+        })()
       ) : (
         <div className="rounded-2xl border border-slate-200 bg-white divide-y divide-slate-100 dark:border-slate-800 dark:bg-slate-900 dark:divide-slate-800">
           {logs.length === 0 ? (

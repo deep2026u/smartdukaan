@@ -19,6 +19,9 @@ import { showToast } from '../store/uiSlice';
 import ProductFormModal from '../components/products/ProductFormModal';
 import CsvImportModal from '../components/products/CsvImportModal';
 import ScanPageImportModal from '../components/products/ScanPageImportModal';
+import Pagination from '../components/common/Pagination';
+
+const PRODUCTS_PER_PAGE = 12;
 
 export default function ProductsPage() {
   const dispatch = useDispatch();
@@ -28,6 +31,7 @@ export default function ProductsPage() {
   const [search, setSearch] = useState('');
   const [category, setCategory] = useState('all');
   const [stockFilter, setStockFilter] = useState('all'); // 'all' | 'low'
+  const [page, setPage] = useState(1);
 
   const [formOpen, setFormOpen] = useState(false);
   const [editingProduct, setEditingProduct] = useState(null);
@@ -69,6 +73,16 @@ export default function ProductsPage() {
     () => products.filter((p) => p.stock <= (p.lowStockThreshold || 10)).length,
     [products]
   );
+
+  useEffect(() => {
+    setPage(1);
+  }, [search, category, stockFilter]);
+
+  const paginatedProducts = useMemo(() => {
+    const totalPages = Math.max(1, Math.ceil(filtered.length / PRODUCTS_PER_PAGE));
+    const safePage = Math.min(page, totalPages);
+    return filtered.slice((safePage - 1) * PRODUCTS_PER_PAGE, safePage * PRODUCTS_PER_PAGE);
+  }, [filtered, page]);
 
   async function handleSaveProduct(product) {
     let saved = { ...product, clientId: product.id };
@@ -198,7 +212,7 @@ export default function ProductsPage() {
 
       {/* Product List */}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-        {filtered.map((p) => {
+        {paginatedProducts.map((p) => {
           const isLow = p.stock <= (p.lowStockThreshold || 10);
           return (
             <div
@@ -275,6 +289,13 @@ export default function ProductsPage() {
           );
         })}
       </div>
+
+      <Pagination
+        page={page}
+        totalItems={filtered.length}
+        pageSize={PRODUCTS_PER_PAGE}
+        onPageChange={setPage}
+      />
 
       <ProductFormModal
         isOpen={formOpen}

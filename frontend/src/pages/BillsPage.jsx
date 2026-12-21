@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { useDispatch, useSelector } from 'react-redux';
 import {
   ReceiptText,
@@ -11,20 +12,28 @@ import {
   Eye,
   CalendarDays,
   Printer,
+  Search,
+  X,
 } from 'lucide-react';
 import { db, syncPendingBillsToServer, pullLatestFromCloud, returnOrCancelBill, dedupeCustomersAndBills } from '../services/db';
 import { billApi, cashApi } from '../services/api';
 import { formatDateTime, formatINR, buildWhatsAppBillUrl } from '../utils/formatters';
 import { setIsSyncing, setPendingSyncCount, showToast } from '../store/uiSlice';
 import InvoiceModal from '../components/pos/InvoiceModal';
+import Pagination from '../components/common/Pagination';
+
+const BILLS_PER_PAGE = 10;
 
 export default function BillsPage() {
   const dispatch = useDispatch();
+  const [searchParams] = useSearchParams();
   const { isOnline, isSyncing } = useSelector((s) => s.ui);
   const shop = useSelector((s) => s.auth.shop);
 
   const [bills, setBills] = useState([]);
   const [products, setProducts] = useState([]);
+  const [customers, setCustomers] = useState([]);
+  const [udhaarTxns, setUdhaarTxns] = useState([]);
   const [cashEntries, setCashEntries] = useState(() => {
     try {
       return JSON.parse(localStorage.getItem('sd_cash_entries') || '[]');
@@ -32,8 +41,21 @@ export default function BillsPage() {
       return [];
     }
   });
-  const [filter, setFilter] = useState('all'); // 'all' | 'pending' | 'synced' | 'daily'
+  const [filter, setFilter] = useState(() => {
+    const t = searchParams.get('tab');
+    return t === 'daily' || t === 'pending' || t === 'synced' ? t : 'all';
+  });
+
+  useEffect(() => {
+    const t = searchParams.get('tab');
+    if (t === 'daily' || t === 'pending' || t === 'synced' || t === 'all') {
+      setFilter(t);
+    }
+  }, [searchParams]);
   const [counterFilter, setCounterFilter] = useState('all');
+  const [dateFilter, setDateFilter] = useState('');
+  const [search, setSearch] = useState('');
+  const [page, setPage] = useState(1);
   const [selectedBill, setSelectedBill] = useState(null);
   const [reportMode, setReportMode] = useState('day'); // 'day' | 'month'
   const [reportDate, setReportDate] = useState(() => new Date().toISOString().slice(0, 10));
@@ -51,12 +73,16 @@ export default function BillsPage() {
       }
     }
     await dedupeCustomersAndBills();
-    const [all, prods] = await Promise.all([
+    const [all, prods, custs, txns] = await Promise.all([
       db.bills.orderBy('createdAt').reverse().toArray(),
       db.products.toArray(),
+      db.customers.toArray(),
+      db.udhaarTransactions.toArray(),
     ]);
     setBills(all);
     setProducts(prods);
+    setCustomers(custs);
+    setUdhaarTxns(txns);
     const pending = all.filter((b) => b.syncStatus === 'pending').length;
     dispatch(setPendingSyncCount(pending));
   }
@@ -75,9 +101,24 @@ export default function BillsPage() {
       (b) => b.status !== 'returned' && b.status !== 'cancelled'
     );
     const totalSales = activeBills.reduce((sum, b) => sum + (b.grandTotal || 0), 0);
-    const cashTotal = activeBills.reduce((sum, b) => sum + (b.payment?.cashAmount || 0), 0);
-    const upiTotal = activeBills.reduce((sum, b) => sum + (b.payment?.upiAmount || 0), 0);
-    const udhaarTotal = activeBills.reduce(
+    const gstTotal = activeBills.reduce((sum, b) => sum + (b.gstTotal || 0), 0);
+    const udhaarCashCollected =
+      counterFilter === 'all'
+        ? udhaarTxns
+            .filter((t) => t.type === 'payment' && t.mode === 'cash')
+            .reduce((s, t) => s + Number(t.amount || 0), 0)
+        : 0;
+    const udhaarUpiCollected =
+      counterFilter === 'all'
+        ? udhaarTxns
+            .filter((t) => t.type === 'payment' && t.mode === 'upi')
+            .reduce((s, t) => s + Number(t.amount || 0), 0)
+        : 0;
+    const cashTotal =
+      activeBills.reduce((sum, b) => sum + (b.payment?.cashAmount || 0), 0) + udhaarCashCollected;
+    const upiTotal =
+      activeBills.reduce((sum, b) => sum + (b.payment?.upiAmount || 0), 0) + udhaarUpiCollected;
+    const udhaarBilledTotal = activeBills.reduce(
       (sum, b) =>
         sum +
         Number(
@@ -85,21 +126,49 @@ export default function BillsPage() {
         ),
       0
     );
-    const udhaarCount = activeBills.filter(
-      (b) =>
-        Number(b.payment?.udhaarAmount || 0) > 0 || b.payment?.mode === 'udhaar'
-    ).length;
+    const pendingUdhaarDue =
+      counterFilter === 'all'
+        ? Math.max(
+            0,
+            Math.round(
+              customers.reduce((s, c) => s + Math.max(0, Number(c.udhaarBalance || 0)), 0) * 100
+            ) / 100
+          )
+        : Math.max(0, Math.round(udhaarBilledTotal * 100) / 100);
+    const pendingUdhaarCount =
+      counterFilter === 'all'
+        ? customers.filter((c) => Number(c.udhaarBalance || 0) > 0).length
+        : activeBills.filter(
+            (b) => Number(b.payment?.udhaarAmount || 0) > 0 || b.payment?.mode === 'udhaar'
+          ).length;
+    const udhaarCollectedTotal =
+      counterFilter === 'all'
+        ? Math.max(0, Math.round((udhaarBilledTotal - pendingUdhaarDue) * 100) / 100)
+        : 0;
     const pendingCount = scoped.filter((b) => b.syncStatus === 'pending').length;
     return {
       totalSales,
+      gstTotal: Math.round(gstTotal * 100) / 100,
       totalCount: activeBills.length,
       cashTotal,
       upiTotal,
-      udhaarTotal,
-      udhaarCount,
+      udhaarCashCollected,
+      udhaarTotal: pendingUdhaarDue,
+      udhaarCount: pendingUdhaarCount,
+      udhaarBilledTotal,
+      udhaarCollectedTotal,
       pendingCount,
     };
-  }, [bills, counterFilter]);
+  }, [bills, counterFilter, customers, udhaarTxns]);
+
+  const customerBalanceByPhone = useMemo(() => {
+    const map = new Map();
+    for (const c of customers) {
+      const p = String(c.phone || '').replace(/\D/g, '').slice(-10);
+      if (p) map.set(p, Number(c.udhaarBalance || 0));
+    }
+    return map;
+  }, [customers]);
 
   async function handleReturnBill(bill) {
     const updated = await returnOrCancelBill(bill.id, 'returned', 'Customer return');
@@ -131,15 +200,33 @@ export default function BillsPage() {
   }, [bills]);
 
   const filteredBills = useMemo(() => {
+    const q = search.trim().toLowerCase();
     return bills.filter((b) => {
       if (filter !== 'all' && filter !== 'daily' && b.syncStatus !== filter) return false;
       if (counterFilter !== 'all') {
         const code = b.counterCode || b.invoiceNumber?.split('-')[1] || 'C1';
         if (code !== counterFilter) return false;
       }
+      if (dateFilter && (b.createdAt || '').slice(0, 10) !== dateFilter) return false;
+      if (q) {
+        const inv = (b.invoiceNumber || '').toLowerCase();
+        const cname = (b.customer?.name || '').toLowerCase();
+        const cphone = (b.customer?.phone || '').toLowerCase();
+        if (!inv.includes(q) && !cname.includes(q) && !cphone.includes(q)) return false;
+      }
       return true;
     });
-  }, [bills, filter, counterFilter]);
+  }, [bills, filter, counterFilter, dateFilter, search]);
+
+  useEffect(() => {
+    setPage(1);
+  }, [filter, counterFilter, dateFilter, search]);
+
+  const paginatedBills = useMemo(() => {
+    const totalPages = Math.max(1, Math.ceil(filteredBills.length / BILLS_PER_PAGE));
+    const safePage = Math.min(page, totalPages);
+    return filteredBills.slice((safePage - 1) * BILLS_PER_PAGE, safePage * BILLS_PER_PAGE);
+  }, [filteredBills, page]);
 
   const dailyHistory = useMemo(() => {
     const productMap = new Map();
@@ -417,6 +504,9 @@ export default function BillsPage() {
           <p className="mt-1 text-xl font-extrabold text-slate-900 dark:text-white">
             {formatINR(stats.totalSales)}
           </p>
+          <p className="mt-0.5 text-[11px] font-medium text-slate-400">
+            GST Collected: {formatINR(stats.gstTotal)}
+          </p>
         </div>
         <div className="rounded-2xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
           <p className="text-xs font-semibold text-slate-500 flex items-center gap-1">
@@ -433,14 +523,42 @@ export default function BillsPage() {
             {formatINR(stats.cashTotal)} <span className="text-slate-400">/</span>{' '}
             <span className="text-teal-600">{formatINR(stats.upiTotal)}</span>
           </p>
+          {stats.udhaarCashCollected > 0 && (
+            <p className="mt-0.5 text-[10px] font-medium text-emerald-600">
+              incl. {formatINR(stats.udhaarCashCollected)} Udhaar cash
+            </p>
+          )}
         </div>
-        <div className="rounded-2xl border border-amber-200 bg-amber-50/50 p-4 dark:border-amber-900/50 dark:bg-amber-950/20">
-          <p className="text-xs font-semibold text-amber-700 dark:text-amber-300">
-            Udhaar Bills ({stats.udhaarCount})
+        <div
+          className={`rounded-2xl border p-4 ${
+            stats.udhaarTotal > 0
+              ? 'border-amber-200 bg-amber-50/50 dark:border-amber-900/50 dark:bg-amber-950/20'
+              : 'border-emerald-200 bg-emerald-50/50 dark:border-emerald-900/50 dark:bg-emerald-950/20'
+          }`}
+        >
+          <p
+            className={`text-xs font-semibold ${
+              stats.udhaarTotal > 0
+                ? 'text-amber-700 dark:text-amber-300'
+                : 'text-emerald-700 dark:text-emerald-300'
+            }`}
+          >
+            Udhaar Due ({stats.udhaarCount})
           </p>
-          <p className="mt-1 text-xl font-extrabold text-amber-600 dark:text-amber-400">
+          <p
+            className={`mt-1 text-xl font-extrabold ${
+              stats.udhaarTotal > 0
+                ? 'text-amber-600 dark:text-amber-400'
+                : 'text-emerald-600 dark:text-emerald-400'
+            }`}
+          >
             {formatINR(stats.udhaarTotal)}
           </p>
+          {stats.udhaarBilledTotal > 0 && (
+            <p className="mt-0.5 text-[10px] font-medium text-slate-500">
+              Billed: {formatINR(stats.udhaarBilledTotal)} • Paid: {formatINR(stats.udhaarCollectedTotal)}
+            </p>
+          )}
         </div>
         <div className="col-span-2 sm:col-span-1 rounded-2xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
           <p className="text-xs font-semibold text-slate-500">Pending Sync</p>
@@ -478,20 +596,64 @@ export default function BillsPage() {
           ))}
         </div>
 
-        {counters.length > 0 && (
-          <select
-            value={counterFilter}
-            onChange={(e) => setCounterFilter(e.target.value)}
-            className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-700 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200"
-          >
-            <option value="all">All Counters</option>
-            {counters.map((c) => (
-              <option key={c} value={c}>
-                Counter {c}
-              </option>
-            ))}
-          </select>
-        )}
+        <div className="flex items-center gap-2 flex-wrap w-full sm:w-auto">
+          {filter !== 'daily' && (
+            <>
+              <div className="relative flex-1 sm:w-56">
+                <Search className="absolute left-3 top-2.5 h-3.5 w-3.5 text-slate-400" />
+                <input
+                  type="text"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder="Search invoice #, name, phone..."
+                  className="w-full rounded-xl border border-slate-200 bg-white py-2 pl-8 pr-8 text-xs font-medium text-slate-800 placeholder:text-slate-400 focus:border-teal-500 focus:outline-none dark:border-slate-800 dark:bg-slate-900 dark:text-slate-100"
+                />
+                {search && (
+                  <button
+                    type="button"
+                    onClick={() => setSearch('')}
+                    className="absolute right-2.5 top-2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
+              <div className="relative flex items-center">
+                <input
+                  type="date"
+                  value={dateFilter}
+                  onChange={(e) => setDateFilter(e.target.value)}
+                  title="Filter bills by date"
+                  className="rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs font-bold text-slate-700 focus:border-teal-500 focus:outline-none dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200"
+                />
+                {dateFilter && (
+                  <button
+                    type="button"
+                    onClick={() => setDateFilter('')}
+                    title="Clear date filter"
+                    className="ml-1 rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 cursor-pointer dark:hover:bg-slate-800"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
+            </>
+          )}
+          {counters.length > 0 && (
+            <select
+              value={counterFilter}
+              onChange={(e) => setCounterFilter(e.target.value)}
+              className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-700 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200"
+            >
+              <option value="all">All Counters</option>
+              {counters.map((c) => (
+                <option key={c} value={c}>
+                  Counter {c}
+                </option>
+              ))}
+            </select>
+          )}
+        </div>
       </div>
 
       {/* Daily Sales & Profit History OR Bills List */}
@@ -685,7 +847,7 @@ export default function BillsPage() {
             No bills in this view.
           </div>
         ) : (
-          filteredBills.map((bill) => (
+          paginatedBills.map((bill) => (
             <div
               key={bill.id}
               className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900"
@@ -715,6 +877,19 @@ export default function BillsPage() {
                   <span className="rounded-md bg-slate-100 px-2 py-0.5 text-[10px] font-bold uppercase text-slate-600 dark:bg-slate-800 dark:text-slate-300">
                     {bill.payment?.mode}
                   </span>
+                  {bill.payment?.mode === 'udhaar' &&
+                    (() => {
+                      const p = String(bill.customer?.phone || '').replace(/\D/g, '').slice(-10);
+                      const bal = customerBalanceByPhone.get(p);
+                      if (p && bal !== undefined && bal <= 0) {
+                        return (
+                          <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold uppercase text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300">
+                            Settled
+                          </span>
+                        );
+                      }
+                      return null;
+                    })()}
                   {(bill.status === 'returned' || bill.status === 'cancelled') && (
                     <span className="rounded-full bg-rose-100 px-2 py-0.5 text-[10px] font-bold uppercase text-rose-700 dark:bg-rose-950/60 dark:text-rose-300">
                       {bill.status}
@@ -754,6 +929,12 @@ export default function BillsPage() {
             </div>
           ))
         )}
+        <Pagination
+          page={page}
+          totalItems={filteredBills.length}
+          pageSize={BILLS_PER_PAGE}
+          onPageChange={setPage}
+        />
       </div>
       )}
 

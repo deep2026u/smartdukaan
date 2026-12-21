@@ -1,0 +1,191 @@
+import SupportTicket from '../models/SupportTicket.js';
+import Announcement from '../models/Announcement.js';
+import AuditLog from '../models/AuditLog.js';
+import PlatformSetting from '../models/PlatformSetting.js';
+import Shop from '../models/Shop.js';
+import { logAdminAction } from './adminAuthController.js';
+
+export async function listTickets(req, res, next) {
+  try {
+    const { status = '', priority = '', search = '' } = req.query;
+    const filter = {};
+    if (status) filter.status = status;
+    if (priority) filter.priority = priority;
+    if (search.trim()) {
+      const q = String(search).trim();
+      filter.$or = [
+        { ticketId: { $regex: q, $options: 'i' } },
+        { shopName: { $regex: q, $options: 'i' } },
+        { subject: { $regex: q, $options: 'i' } },
+      ];
+    }
+    const tickets = await SupportTicket.find(filter).sort({ updatedAt: -1 }).limit(100).lean();
+    res.json({ tickets });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function updateTicket(req, res, next) {
+  try {
+    const ticket = await SupportTicket.findById(req.params.id);
+    if (!ticket) return res.status(404).json({ message: 'Ticket not found' });
+
+    const prevStatus = ticket.status;
+    if (req.body.status) ticket.status = req.body.status;
+    if (req.body.priority) ticket.priority = req.body.priority;
+    if (req.body.assignedTo !== undefined) ticket.assignedTo = String(req.body.assignedTo).trim();
+    if (req.body.reply && String(req.body.reply).trim()) {
+      ticket.replies.push({
+        senderRole: 'super_admin',
+        senderName: req.admin.name,
+        message: String(req.body.reply).trim(),
+      });
+    }
+    await ticket.save();
+
+    await logAdminAction(req, {
+      action: 'TICKET_UPDATED',
+      targetType: 'ticket',
+      targetId: ticket.ticketId,
+      details: `${ticket.ticketId}: ${prevStatus} → ${ticket.status}`,
+    });
+
+    res.json({ ticket });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function listAnnouncements(_req, res, next) {
+  try {
+    const announcements = await Announcement.find({}).sort({ createdAt: -1 }).limit(100).lean();
+    res.json({ announcements });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function createAnnouncement(req, res, next) {
+  try {
+    const { title, message, targetType = 'all', targetValue = '', channels = ['in_app'] } = req.body;
+    if (!String(title || '').trim() || !String(message || '').trim()) {
+      return res.status(400).json({ message: 'Title and message are required.' });
+    }
+
+    const shopFilter = {};
+    if (targetType === 'plan' && targetValue) shopFilter.plan = targetValue.toLowerCase();
+    if (targetType === 'location' && targetValue) {
+      shopFilter.$or = [
+        { stateName: { $regex: targetValue, $options: 'i' } },
+        { city: { $regex: targetValue, $options: 'i' } },
+      ];
+    }
+    if (targetType === 'shops' && targetValue) {
+      shopFilter.businessId = { $in: targetValue.split(',').map((s) => s.trim()).filter(Boolean) };
+    }
+    const sentCount = await Shop.countDocuments(shopFilter);
+
+    const announcement = await Announcement.create({
+      title: String(title).trim(),
+      message: String(message).trim(),
+      targetType,
+      targetValue: String(targetValue || '').trim(),
+      channels: Array.isArray(channels) ? channels : ['in_app'],
+      createdByName: req.admin.name,
+      sentCount,
+    });
+
+    await logAdminAction(req, {
+      action: 'ANNOUNCEMENT_CREATED',
+      targetType: 'announcement',
+      targetId: String(announcement._id),
+      details: `Sent "${announcement.title}" to ${sentCount} shop(s)`,
+    });
+
+    res.status(201).json({ announcement });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function listAuditLogs(req, res, next) {
+  try {
+    const { action = '', targetType = '', page = 1, limit = 30 } = req.query;
+    const filter = {};
+    if (action) filter.action = action;
+    if (targetType) filter.targetType = targetType;
+
+    const safeLimit = Math.min(100, Math.max(1, Number(limit) || 30));
+    const safePage = Math.max(1, Number(page) || 1);
+
+    const [total, items] = await Promise.all([
+      AuditLog.countDocuments(filter),
+      AuditLog.find(filter)
+        .sort({ createdAt: -1 })
+        .skip((safePage - 1) * safeLimit)
+        .limit(safeLimit)
+        .lean(),
+    ]);
+
+    res.json({ items, total, page: safePage, pages: Math.max(1, Math.ceil(total / safeLimit)) });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function getPlatformSettings(_req, res, next) {
+  try {
+    let settings = await PlatformSetting.findOne({ key: 'default' }).lean();
+    if (!settings) {
+      settings = await PlatformSetting.create({ key: 'default' });
+    }
+    res.json({ settings });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function updatePlatformSettings(req, res, next) {
+  try {
+    const allowedFields = [
+      'platformName',
+      'supportEmail',
+      'supportPhone',
+      'currency',
+      'timezone',
+      'allowNewRegistrations',
+      'requireShopApproval',
+      'defaultTrialDays',
+      'paymentGatewayProvider',
+      'paymentGatewayKeyId',
+      'emailProvider',
+      'whatsappProvider',
+      'sessionTimeoutHours',
+    ];
+    const updates = {};
+    for (const f of allowedFields) {
+      if (req.body[f] !== undefined) updates[f] = req.body[f];
+    }
+
+    const prev = await PlatformSetting.findOne({ key: 'default' }).lean();
+    const settings = await PlatformSetting.findOneAndUpdate(
+      { key: 'default' },
+      { $set: updates },
+      { upsert: true, new: true }
+    );
+
+    await logAdminAction(req, {
+      action: 'PLATFORM_SETTINGS_UPDATED',
+      targetType: 'settings',
+      targetId: 'default',
+      details: `Updated fields: ${Object.keys(updates).join(', ')}`,
+      previousValue: prev,
+      newValue: updates,
+    });
+
+    res.json({ settings });
+  } catch (err) {
+    next(err);
+  }
+}

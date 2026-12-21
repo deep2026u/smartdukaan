@@ -16,10 +16,13 @@ import { formatINR } from '../utils/formatters';
 
 export default function CustomersScreen() {
   const customers = useAppStore((s) => s.customers);
+  const bills = useAppStore((s) => s.bills);
+  const udhaarTxns = useAppStore((s) => s.udhaarTxns);
   const shop = useAppStore((s) => s.shop);
   const collectUdhaar = useAppStore((s) => s.collectUdhaar);
   const addCustomer = useAppStore((s) => s.addCustomer);
-  const [filter, setFilter] = useState('udhaar'); // 'udhaar' | 'all'
+  const [filter, setFilter] = useState('udhaar'); // 'udhaar' | 'khata' | 'regular'
+  const [search, setSearch] = useState('');
   const [payCustomer, setPayCustomer] = useState(null);
   const [payAmount, setPayAmount] = useState('');
   const [payMode, setPayMode] = useState('cash');
@@ -29,10 +32,54 @@ export default function CustomersScreen() {
   const [newName, setNewName] = useState('');
   const [newPhone, setNewPhone] = useState('');
 
+  const { udhaarPhoneSet, udhaarCustIdSet, billCountByPhone } = useMemo(() => {
+    const phoneSet = new Set();
+    const idSet = new Set();
+    const counts = new Map();
+    for (const b of bills || []) {
+      const p = String(b.customer?.phone || '').replace(/\D/g, '').slice(-10);
+      if (p) counts.set(p, (counts.get(p) || 0) + 1);
+      if (p && (b.payment?.mode === 'udhaar' || Number(b.payment?.udhaarAmount || 0) > 0)) {
+        phoneSet.add(p);
+      }
+    }
+    for (const tx of udhaarTxns || []) {
+      if (tx.customerId) idSet.add(tx.customerId);
+    }
+    return { udhaarPhoneSet: phoneSet, udhaarCustIdSet: idSet, billCountByPhone: counts };
+  }, [bills, udhaarTxns]);
+
+  const counts = useMemo(() => {
+    let pending = 0;
+    let khata = 0;
+    let regular = 0;
+    for (const c of customers) {
+      const p = String(c.phone || '').replace(/\D/g, '').slice(-10);
+      const bal = Number(c.udhaarBalance || 0);
+      if (bal > 0) pending += 1;
+      if (bal !== 0 || udhaarPhoneSet.has(p) || udhaarCustIdSet.has(c.id) || udhaarCustIdSet.has(c._id)) {
+        khata += 1;
+      } else if ((billCountByPhone.get(p) || 0) >= 2) {
+        regular += 1;
+      }
+    }
+    return { pending, khata, regular };
+  }, [customers, udhaarPhoneSet, udhaarCustIdSet, billCountByPhone]);
+
   const filtered = useMemo(() => {
-    if (filter === 'all') return customers;
-    return customers.filter((c) => (c.udhaarBalance || 0) > 0);
-  }, [customers, filter]);
+    const q = search.trim().toLowerCase();
+    return customers.filter((c) => {
+      const p = String(c.phone || '').replace(/\D/g, '').slice(-10);
+      const bal = Number(c.udhaarBalance || 0);
+      const isKhata = bal !== 0 || udhaarPhoneSet.has(p) || udhaarCustIdSet.has(c.id) || udhaarCustIdSet.has(c._id);
+      const isRegular = bal === 0 && !udhaarPhoneSet.has(p) && (billCountByPhone.get(p) || 0) >= 2;
+      if (filter === 'udhaar' && bal <= 0) return false;
+      if (filter === 'khata' && !isKhata) return false;
+      if (filter === 'regular' && !isRegular) return false;
+      if (!q) return true;
+      return (c.name || '').toLowerCase().includes(q) || (c.phone || '').includes(q);
+    });
+  }, [customers, filter, search, udhaarPhoneSet, udhaarCustIdSet, billCountByPhone]);
 
   const totalDue = useMemo(
     () => customers.reduce((s, c) => s + Math.max(0, c.udhaarBalance || 0), 0),
@@ -79,10 +126,30 @@ export default function CustomersScreen() {
         </TouchableOpacity>
       </View>
 
-      <View style={styles.tabs}>
+      <View style={{ paddingHorizontal: 14, paddingBottom: 8 }}>
+        <TextInput
+          value={search}
+          onChangeText={setSearch}
+          placeholder="Search customer name or mobile..."
+          placeholderTextColor="#94a3b8"
+          style={{
+            backgroundColor: '#fff',
+            borderWidth: 1,
+            borderColor: '#e2e8f0',
+            borderRadius: 12,
+            paddingHorizontal: 12,
+            paddingVertical: 9,
+            fontSize: 13,
+            color: '#0f172a',
+          }}
+        />
+      </View>
+
+      <View style={[styles.tabs, { flexWrap: 'wrap' }]}>
         {[
-          { id: 'udhaar', label: 'Pending Udhaar' },
-          { id: 'all', label: `All (${customers.length})` },
+          { id: 'udhaar', label: `Pending (${counts.pending})` },
+          { id: 'khata', label: `Udhaar History (${counts.khata})` },
+          { id: 'regular', label: `Regular (${counts.regular})` },
         ].map((t) => (
           <TouchableOpacity
             key={t.id}

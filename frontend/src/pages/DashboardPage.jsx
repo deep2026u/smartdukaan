@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { useSelector } from 'react-redux';
 import { motion } from 'framer-motion';
 import {
@@ -30,6 +30,7 @@ import { formatDateTime, formatINR } from '../utils/formatters';
 
 export default function DashboardPage() {
   const user = useSelector((s) => s.auth.user);
+  const [searchParams, setSearchParams] = useSearchParams();
   const isOwner = (user?.role || 'owner') === 'owner';
   const myCounter = String(user?.assignedCounter || 'C1').toUpperCase();
 
@@ -46,6 +47,14 @@ export default function DashboardPage() {
   });
   const [cashForm, setCashForm] = useState({ type: 'out', category: 'expense', amount: '', note: '' });
   const [cashModalOpen, setCashModalOpen] = useState(false);
+
+  useEffect(() => {
+    if (searchParams.get('openCash') === '1' && isOwner) {
+      setCashModalOpen(true);
+      searchParams.delete('openCash');
+      setSearchParams(searchParams, { replace: true });
+    }
+  }, [searchParams, isOwner, setSearchParams]);
   const [savingCash, setSavingCash] = useState(false);
   const [staffCounters, setStaffCounters] = useState([]);
   const [selectedCounter, setSelectedCounter] = useState(() => (isOwner ? 'all' : myCounter));
@@ -228,6 +237,9 @@ export default function DashboardPage() {
       (s, c) => s + Math.max(0, Number(c.udhaarBalance || 0)),
       0
     );
+    const pendingUdhaarCount = customers.filter(
+      (c) => Number(c.udhaarBalance || 0) > 0
+    ).length;
 
     const productMap = new Map();
     for (const p of products) {
@@ -235,16 +247,18 @@ export default function DashboardPage() {
       if (p._id) productMap.set(p._id, p);
     }
     let estProfit = 0;
+    let missingCostCount = 0;
     const itemStats = new Map();
     const catRevenue = new Map();
 
     for (const bill of activeBills) {
       for (const item of bill.items || []) {
         const prod = productMap.get(item.productId);
-        const unitCost =
-          prod && Number(prod.purchasePrice) > 0
-            ? Number(prod.purchasePrice)
-            : Number(item.sellingPrice || 0) * 0.85;
+        const hasRealCost = prod && Number(prod.purchasePrice) > 0;
+        if (!hasRealCost) missingCostCount += 1;
+        const unitCost = hasRealCost
+          ? Number(prod.purchasePrice)
+          : Number(item.sellingPrice || 0) * 0.85;
         const qtyEquivalent = item.isLoose ? (item.weightGrams || 0) / 1000 : item.qty || 0;
         estProfit += (item.lineTotal || 0) - unitCost * qtyEquivalent;
 
@@ -312,7 +326,10 @@ export default function DashboardPage() {
       entry.sales += Number(bill.grandTotal || 0);
       for (const item of bill.items || []) {
         const prod = productMap.get(item.productId);
-        const unitCost = prod ? Number(prod.purchasePrice || 0) : Number(item.sellingPrice || 0) * 0.82;
+        const unitCost =
+          prod && Number(prod.purchasePrice) > 0
+            ? Number(prod.purchasePrice)
+            : Number(item.sellingPrice || 0) * 0.85;
         const qtyEq = item.isLoose ? Number(item.weightGrams || 0) / 1000 : Number(item.qty || 0);
         entry.grossProfit += Number(item.lineTotal || 0) - unitCost * qtyEq;
       }
@@ -350,6 +367,7 @@ export default function DashboardPage() {
       totalBills: activeBills.length,
       totalGst,
       estProfit: Math.max(0, Math.round(estProfit)),
+      missingCostCount,
       cashTotal,
       cashIn,
       cashOut,
@@ -359,6 +377,7 @@ export default function DashboardPage() {
       udhaarBillTotal,
       payDenominator,
       totalUdhaarDue,
+      pendingUdhaarCount,
       topProducts,
       categorySales,
       maxCatRev,
@@ -466,35 +485,37 @@ export default function DashboardPage() {
         </div>
       </div>
 
-      {/* Counter Filter Strip (Owner Only) */}
+      {/* Counter Filter Strip (Only shown when shop has multiple counters) */}
       {isOwner ? (
-        <div className="flex items-center gap-2 overflow-x-auto no-scrollbar">
-          <button
-            type="button"
-            onClick={() => setSelectedCounter('all')}
-            className={`whitespace-nowrap rounded-xl px-3.5 py-1.5 text-xs font-bold transition ${
-              selectedCounter === 'all'
-                ? 'bg-slate-900 text-white shadow-xs dark:bg-teal-600'
-                : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300'
-            }`}
-          >
-            All Counters ({bills.filter((b) => b.status !== 'returned' && b.status !== 'cancelled').length})
-          </button>
-          {counterList.map((code) => (
+        counterList.length > 1 && (
+          <div className="flex items-center gap-2 overflow-x-auto no-scrollbar">
             <button
-              key={code}
               type="button"
-              onClick={() => setSelectedCounter(code)}
-              className={`whitespace-nowrap rounded-xl px-3.5 py-1.5 text-xs font-bold transition ${
-                selectedCounter === code
-                  ? 'bg-teal-600 text-white shadow-xs'
+              onClick={() => setSelectedCounter('all')}
+              className={`whitespace-nowrap rounded-xl px-3.5 py-1.5 text-xs font-bold transition cursor-pointer ${
+                selectedCounter === 'all'
+                  ? 'bg-slate-900 text-white shadow-xs dark:bg-teal-600'
                   : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300'
               }`}
             >
-              {code === 'OWNER' ? 'Owner (Main)' : `Counter ${code}`}
+              All Counters ({bills.filter((b) => b.status !== 'returned' && b.status !== 'cancelled').length})
             </button>
-          ))}
-        </div>
+            {counterList.map((code) => (
+              <button
+                key={code}
+                type="button"
+                onClick={() => setSelectedCounter(code)}
+                className={`whitespace-nowrap rounded-xl px-3.5 py-1.5 text-xs font-bold transition cursor-pointer ${
+                  selectedCounter === code
+                    ? 'bg-teal-600 text-white shadow-xs'
+                    : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300'
+                }`}
+              >
+                {code === 'OWNER' ? 'Owner (Main)' : `Counter ${code}`}
+              </button>
+            ))}
+          </div>
+        )
       ) : (
         <div className="inline-flex items-center gap-2 rounded-xl bg-teal-50 border border-teal-200 px-3.5 py-1.5 text-xs font-bold text-teal-800 dark:bg-teal-950/40 dark:border-teal-900 dark:text-teal-300">
           <Monitor className="h-3.5 w-3.5" />
@@ -502,31 +523,33 @@ export default function DashboardPage() {
         </div>
       )}
 
-      {/* Primary KPI Grid (SupaPOS-style Cards with Circular Pastel Icons) */}
+      {/* Primary KPI Grid */}
       <motion.div
         initial={{ opacity: 0, y: 8 }}
         animate={{ opacity: 1, y: 0 }}
-        className="grid grid-cols-2 lg:grid-cols-4 gap-3.5"
+        className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5"
       >
-        <div className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-xs dark:border-slate-800 dark:bg-slate-900">
+        <div className="group rounded-2xl border border-slate-200/80 bg-white p-4.5 shadow-xs hover:shadow-md hover:border-emerald-300/80 transition-all dark:border-slate-800 dark:bg-slate-900">
           <div className="flex items-start justify-between">
             <div>
-              <p className="text-xs font-semibold text-slate-500">Today&apos;s Sales</p>
+              <p className="text-xs font-semibold text-slate-500">
+                {isOwner ? 'Total Sales' : "Today's Sales"}
+              </p>
               <p className="mt-1.5 text-2xl font-extrabold tracking-tight text-slate-900 dark:text-white">
-                {formatINR(analytics.todaySales)}
+                {formatINR(isOwner ? analytics.totalSales : analytics.todaySales)}
               </p>
             </div>
-            <div className="flex h-10 w-10 items-center justify-center rounded-full bg-emerald-50 text-emerald-600 dark:bg-emerald-950/60">
+            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br from-emerald-50 to-teal-100 text-emerald-600 ring-1 ring-emerald-200/60 dark:from-emerald-950/60 dark:to-teal-900/40 dark:ring-emerald-800/40">
               <IndianRupee className="h-5 w-5" />
             </div>
           </div>
-          <p className="mt-2 text-[11px] font-medium text-slate-400">
-            {analytics.todayBillCount} bill(s) today • {analytics.totalBills} total
+          <p className="mt-2.5 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+            Today: <strong className="text-slate-700 dark:text-slate-200">{formatINR(analytics.todaySales)}</strong> ({analytics.todayBillCount}) • {analytics.totalBills} total
           </p>
         </div>
 
         {isOwner ? (
-          <div className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-xs dark:border-slate-800 dark:bg-slate-900">
+          <div className="group rounded-2xl border border-slate-200/80 bg-white p-4.5 shadow-xs hover:shadow-md hover:border-teal-300/80 transition-all dark:border-slate-800 dark:bg-slate-900">
             <div className="flex items-start justify-between">
               <div>
                 <p className="text-xs font-semibold text-slate-500">Est. Gross Profit</p>
@@ -534,16 +557,18 @@ export default function DashboardPage() {
                   {formatINR(analytics.estProfit)}
                 </p>
               </div>
-              <div className="flex h-10 w-10 items-center justify-center rounded-full bg-teal-50 text-teal-600 dark:bg-teal-950/60">
+              <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br from-teal-50 to-emerald-100 text-teal-600 ring-1 ring-teal-200/60 dark:from-teal-950/60 dark:to-emerald-900/40 dark:ring-teal-800/40">
                 <TrendingUp className="h-5 w-5" />
               </div>
             </div>
-            <p className="mt-2 text-[11px] font-medium text-slate-400">
-              Revenue: {formatINR(analytics.totalSales)}
+            <p className="mt-2.5 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+              {analytics.missingCostCount > 0
+                ? `Purchase cost missing on ${analytics.missingCostCount} item(s) (15% est.)`
+                : 'Based on actual purchase price'}
             </p>
           </div>
         ) : (
-          <div className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-xs dark:border-slate-800 dark:bg-slate-900">
+          <div className="group rounded-2xl border border-slate-200/80 bg-white p-4.5 shadow-xs hover:shadow-md transition-all dark:border-slate-800 dark:bg-slate-900">
             <div className="flex items-start justify-between">
               <div>
                 <p className="text-xs font-semibold text-slate-500">Cash Collected</p>
@@ -551,35 +576,40 @@ export default function DashboardPage() {
                   {formatINR(analytics.cashTotal)}
                 </p>
               </div>
-              <div className="flex h-10 w-10 items-center justify-center rounded-full bg-teal-50 text-teal-600 dark:bg-teal-950/60">
+              <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-teal-50 text-teal-600 dark:bg-teal-950/60">
                 <Wallet className="h-5 w-5" />
               </div>
             </div>
-            <p className="mt-2 text-[11px] font-medium text-slate-400">
+            <p className="mt-2.5 text-[11px] font-medium text-slate-400">
               Counter {myCounter} cash sales
             </p>
           </div>
         )}
 
         {isOwner ? (
-          <div className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-xs dark:border-slate-800 dark:bg-slate-900">
+          <button
+            type="button"
+            onClick={() => setCashModalOpen(true)}
+            className="text-left group rounded-2xl border border-slate-200/80 bg-white p-4.5 shadow-xs hover:shadow-md hover:border-indigo-300/80 transition-all cursor-pointer dark:border-slate-800 dark:bg-slate-900"
+          >
             <div className="flex items-start justify-between">
               <div>
-                <p className="text-xs font-semibold text-slate-500">GST Summary</p>
+                <p className="text-xs font-semibold text-slate-500">Net Cash in Drawer</p>
                 <p className="mt-1.5 text-2xl font-extrabold tracking-tight text-slate-900 dark:text-white">
-                  {formatINR(analytics.totalGst)}
+                  {formatINR(analytics.netCashInDrawer)}
                 </p>
               </div>
-              <div className="flex h-10 w-10 items-center justify-center rounded-full bg-indigo-50 text-indigo-600 dark:bg-indigo-950/60">
-                <Receipt className="h-5 w-5" />
+              <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-50 to-sky-100 text-indigo-600 ring-1 ring-indigo-200/60 dark:from-indigo-950/60 dark:to-sky-900/40 dark:ring-indigo-800/40">
+                <Wallet className="h-5 w-5" />
               </div>
             </div>
-            <p className="mt-2 text-[11px] font-medium text-slate-400">
-              CGST + SGST across active bills
+            <p className="mt-2.5 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+              In {formatINR(analytics.cashIn)} + Cash {formatINR(analytics.cashTotal)} − Exp{' '}
+              <strong className="text-rose-600">{formatINR(analytics.cashOut)}</strong>
             </p>
-          </div>
+          </button>
         ) : (
-          <div className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-xs dark:border-slate-800 dark:bg-slate-900">
+          <div className="group rounded-2xl border border-slate-200/80 bg-white p-4.5 shadow-xs hover:shadow-md transition-all dark:border-slate-800 dark:bg-slate-900">
             <div className="flex items-start justify-between">
               <div>
                 <p className="text-xs font-semibold text-slate-500">UPI Collections</p>
@@ -587,11 +617,11 @@ export default function DashboardPage() {
                   {formatINR(analytics.upiTotal)}
                 </p>
               </div>
-              <div className="flex h-10 w-10 items-center justify-center rounded-full bg-indigo-50 text-indigo-600 dark:bg-indigo-950/60">
+              <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-indigo-50 text-indigo-600 dark:bg-indigo-950/60">
                 <Receipt className="h-5 w-5" />
               </div>
             </div>
-            <p className="mt-2 text-[11px] font-medium text-slate-400">
+            <p className="mt-2.5 text-[11px] font-medium text-slate-400">
               Counter {myCounter} UPI sales
             </p>
           </div>
@@ -599,7 +629,7 @@ export default function DashboardPage() {
 
         <Link
           to="/customers"
-          className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-xs hover:border-amber-400 transition dark:border-slate-800 dark:bg-slate-900"
+          className="group rounded-2xl border border-slate-200/80 bg-white p-4.5 shadow-xs hover:shadow-md hover:border-amber-400 transition-all dark:border-slate-800 dark:bg-slate-900"
         >
           <div className="flex items-start justify-between">
             <div>
@@ -608,11 +638,13 @@ export default function DashboardPage() {
                 {formatINR(analytics.totalUdhaarDue)}
               </p>
             </div>
-            <div className="flex h-10 w-10 items-center justify-center rounded-full bg-amber-50 text-amber-600 dark:bg-amber-950/60">
+            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br from-amber-50 to-orange-100 text-amber-600 ring-1 ring-amber-200/60 dark:from-amber-950/60 dark:to-orange-900/40 dark:ring-amber-800/40">
               <BookOpen className="h-5 w-5" />
             </div>
           </div>
-          <p className="mt-2 text-[11px] font-bold text-teal-600">Open Khata &amp; Remind →</p>
+          <p className="mt-2.5 text-[11px] font-bold text-teal-600">
+            {analytics.pendingUdhaarCount} customer(s) • Open Khata →
+          </p>
         </Link>
       </motion.div>
 
@@ -641,8 +673,8 @@ export default function DashboardPage() {
             <svg viewBox={`0 0 ${chartW} ${chartH}`} className="w-full h-40">
               <defs>
                 <linearGradient id="sdAreaGrad" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="0%" stopColor="#0d9488" stopOpacity="0.28" />
-                  <stop offset="100%" stopColor="#0d9488" stopOpacity="0.02" />
+                  <stop offset="0%" stopColor="#0D9F83" stopOpacity="0.28" />
+                  <stop offset="100%" stopColor="#0D9F83" stopOpacity="0.02" />
                 </linearGradient>
               </defs>
               {[0.25, 0.5, 0.75, 1].map((ratio) => {
@@ -762,10 +794,19 @@ export default function DashboardPage() {
             <div className="flex items-center justify-between rounded-xl bg-slate-50 p-3 dark:bg-slate-800/60">
               <span className="font-semibold text-slate-600 dark:text-slate-300 flex items-center gap-2">
                 <span className="h-2.5 w-2.5 rounded-full bg-indigo-500" />
-                Card / Udhaar
+                Card Payments
               </span>
-              <span className="text-sm font-extrabold text-slate-900 dark:text-white">
-                {formatINR(analytics.cardTotal + analytics.udhaarBillTotal)}
+              <span className="text-sm font-extrabold text-indigo-600">
+                {formatINR(analytics.cardTotal)}
+              </span>
+            </div>
+            <div className="flex items-center justify-between rounded-xl bg-amber-50/70 p-3 dark:bg-amber-950/30">
+              <span className="font-semibold text-amber-800 dark:text-amber-300 flex items-center gap-2">
+                <span className="h-2.5 w-2.5 rounded-full bg-amber-500" />
+                Udhaar Credit Bills
+              </span>
+              <span className="text-sm font-extrabold text-amber-600">
+                {formatINR(analytics.udhaarBillTotal)}
               </span>
             </div>
           </div>
@@ -869,6 +910,76 @@ export default function DashboardPage() {
           })}
         </div>
       </div>
+      )}
+
+      {/* Day-by-Day Sales & Profit (Owner Only — shown above Recent Transactions) */}
+      {isOwner && (
+        <div className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-slate-900">
+          <div className="flex items-center justify-between mb-3">
+            <div>
+              <h2 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                <CalendarDays className="h-4 w-4 text-teal-600" />
+                Day-by-Day Sales &amp; Profit
+              </h2>
+              <p className="text-xs text-slate-400">
+                Daily revenue, gross profit, and expenses
+              </p>
+            </div>
+            <Link to="/bills" className="text-xs font-bold text-teal-600 hover:underline">
+              Full History →
+            </Link>
+          </div>
+          {analytics.dailyHistory.length === 0 ? (
+            <p className="text-xs text-slate-400 py-6 text-center">
+              No daily sales recorded yet.
+            </p>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead>
+                  <tr className="border-b border-slate-100 text-[11px] font-bold uppercase text-slate-400 dark:border-slate-800">
+                    <th className="pb-2 pr-3">Date</th>
+                    <th className="pb-2 px-3">Bills</th>
+                    <th className="pb-2 px-3">Day Sales</th>
+                    <th className="pb-2 px-3">Est. Profit</th>
+                    <th className="pb-2 px-3">Expenses</th>
+                    <th className="pb-2 pl-3 text-right">Net Profit</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {analytics.dailyHistory.slice(0, 7).map((d) => (
+                    <tr key={d.date} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
+                      <td className="py-2.5 pr-3 font-bold text-slate-800 dark:text-slate-200 whitespace-nowrap">
+                        {new Date(d.date + 'T00:00:00').toLocaleDateString('en-IN', {
+                          day: '2-digit',
+                          month: 'short',
+                          year: 'numeric',
+                        })}
+                      </td>
+                      <td className="py-2.5 px-3 text-slate-500">{d.bills}</td>
+                      <td className="py-2.5 px-3 font-extrabold text-slate-900 dark:text-white">
+                        {formatINR(d.sales)}
+                      </td>
+                      <td className="py-2.5 px-3 font-bold text-teal-600">
+                        {formatINR(d.grossProfit)}
+                      </td>
+                      <td className="py-2.5 px-3 font-semibold text-rose-600">
+                        {d.expenses > 0 ? `-${formatINR(d.expenses)}` : '—'}
+                      </td>
+                      <td
+                        className={`py-2.5 pl-3 text-right font-extrabold ${
+                          d.netProfit >= 0 ? 'text-emerald-600' : 'text-rose-600'
+                        }`}
+                      >
+                        {formatINR(d.netProfit)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
       )}
 
       {/* Bottom Row: Recent Transactions, Top Products, Inventory Alerts & Category Mix */}

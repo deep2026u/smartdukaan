@@ -12,10 +12,24 @@ import DashboardPage from './pages/DashboardPage';
 import ProductsPage from './pages/ProductsPage';
 import InventoryPage from './pages/InventoryPage';
 import CustomersPage from './pages/CustomersPage';
+import CustomerDirectoryPage from './pages/CustomerDirectoryPage';
 import BillsPage from './pages/BillsPage';
 import StaffPage from './pages/StaffPage';
 import SettingsPage from './pages/SettingsPage';
 import Toast from './components/common/Toast';
+import SuperAdminLoginPage from './super-admin/SuperAdminLoginPage';
+import SuperAdminGuard from './super-admin/SuperAdminGuard';
+import SuperAdminLayout from './super-admin/SuperAdminLayout';
+import SuperAdminDashboardPage from './super-admin/SuperAdminDashboardPage';
+import AdminShopsPage from './super-admin/AdminShopsPage';
+import AdminShopDetailsPage from './super-admin/AdminShopDetailsPage';
+import AdminUsersPage from './super-admin/AdminUsersPage';
+import AdminSubscriptionsPage from './super-admin/AdminSubscriptionsPage';
+import AdminPaymentsPage from './super-admin/AdminPaymentsPage';
+import AdminSupportPage from './super-admin/AdminSupportPage';
+import AdminAnnouncementsPage from './super-admin/AdminAnnouncementsPage';
+import AdminAuditLogsPage from './super-admin/AdminAuditLogsPage';
+import AdminSettingsPage from './super-admin/AdminSettingsPage';
 
 function ProtectedRoute({ children }) {
   const isAuthenticated = useSelector((s) => s.auth.isAuthenticated);
@@ -125,6 +139,22 @@ export default function App() {
       <Toast />
       <Routes>
         <Route path="/login" element={<LoginPage />} />
+        <Route path="/super-admin/login" element={<SuperAdminLoginPage />} />
+        <Route path="/super-admin" element={<SuperAdminGuard />}>
+          <Route element={<SuperAdminLayout />}>
+            <Route index element={<Navigate to="/super-admin/dashboard" replace />} />
+            <Route path="dashboard" element={<SuperAdminDashboardPage />} />
+            <Route path="shops" element={<AdminShopsPage />} />
+            <Route path="shops/:businessId" element={<AdminShopDetailsPage />} />
+            <Route path="users" element={<AdminUsersPage />} />
+            <Route path="subscriptions" element={<AdminSubscriptionsPage />} />
+            <Route path="payments" element={<AdminPaymentsPage />} />
+            <Route path="support" element={<AdminSupportPage />} />
+            <Route path="announcements" element={<AdminAnnouncementsPage />} />
+            <Route path="audit-logs" element={<AdminAuditLogsPage />} />
+            <Route path="settings" element={<AdminSettingsPage />} />
+          </Route>
+        </Route>
         <Route
           path="/setup"
           element={
@@ -164,6 +194,14 @@ export default function App() {
             element={
               <PermissionRoute permKey="canManageProducts">
                 <InventoryPage />
+              </PermissionRoute>
+            }
+          />
+          <Route
+            path="all-customers"
+            element={
+              <PermissionRoute permKey="canManageUdhaar">
+                <CustomerDirectoryPage />
               </PermissionRoute>
             }
           />

@@ -22,6 +22,9 @@ import {
   Menu,
   X,
   Bell,
+  Truck,
+  Wallet,
+  BarChart3,
 } from 'lucide-react';
 import {
   toggleTheme,
@@ -74,7 +77,7 @@ export default function AppLayout() {
 
   const navGroups = [
     {
-      title: lang === 'hi' ? 'ऑपरेशंस' : 'Operations',
+      title: lang === 'hi' ? 'मुख्य मेनू' : 'Main Menu',
       items: [
         ...(isOwner || perms.canViewReports
           ? [{ to: '/dashboard', label: lang === 'hi' ? 'डैशबोर्ड' : 'Dashboard', icon: LayoutDashboard }]
@@ -83,25 +86,33 @@ export default function AppLayout() {
       ],
     },
     {
-      title: lang === 'hi' ? 'स्टॉक व खाता' : 'Inventory & Khata',
+      title: lang === 'hi' ? 'शॉप मैनेजमेंट' : 'Shop Management',
       items: [
         ...(isOwner || perms.canManageProducts
           ? [
-            { to: '/products', label: t(lang, 'products'), icon: Package },
-            { to: '/inventory', label: lang === 'hi' ? 'स्टॉक व सप्लायर' : 'Stock & Suppliers', icon: Boxes },
-          ]
+              { to: '/products', label: t(lang, 'products'), icon: Package },
+              { to: '/inventory', label: lang === 'hi' ? 'स्टॉक व सप्लायर' : 'Stock & Suppliers', icon: Boxes },
+            ]
           : []),
         ...(isOwner || perms.canManageUdhaar
-          ? [{ to: '/customers', label: lang === 'hi' ? 'उधार खाता' : 'Udhaar', icon: BookOpen }]
+          ? [
+              { to: '/all-customers', label: lang === 'hi' ? 'ग्राहक' : 'Customers', icon: Users },
+              { to: '/customers', label: lang === 'hi' ? 'उधार / खाता' : 'Udhaar / Khata', icon: BookOpen },
+            ]
           : []),
       ],
     },
     {
-      title: lang === 'hi' ? 'बिल व एडमिन' : 'Records & Admin',
+      title: lang === 'hi' ? 'खाते व रिपोर्ट्स' : 'Accounts & Reports',
       items: [
-        { to: '/bills', label: t(lang, 'bills'), icon: ReceiptText, badge: pendingSyncCount },
-        ...(isOwner ? [{ to: '/staff', label: lang === 'hi' ? 'स्टाफ' : 'Staff', icon: Users }] : []),
-        ...(isOwner ? [{ to: '/settings', label: t(lang, 'settings'), icon: Settings }] : []),
+        { to: '/bills', label: lang === 'hi' ? 'बिल व ट्रांजेक्शन' : 'Bills & Transactions', icon: ReceiptText, badge: pendingSyncCount },
+      ],
+    },
+    {
+      title: lang === 'hi' ? 'सेटिंग्स' : 'Settings',
+      items: [
+        ...(isOwner ? [{ to: '/staff', label: lang === 'hi' ? 'स्टाफ व अनुमतियां' : 'Staff & Permissions', icon: Users }] : []),
+        ...(isOwner ? [{ to: '/settings', label: lang === 'hi' ? 'शॉप सेटिंग्स' : 'Shop Settings', icon: Settings }] : []),
       ],
     },
   ].filter((g) => g.items.length > 0);
@@ -155,13 +166,13 @@ export default function AppLayout() {
 
   function renderSidebarBody(isCollapsed = false, onNavigate = undefined) {
     return (
-        <div className="flex h-full flex-col bg-gradient-to-b from-[#063b36] via-[#053430] to-[#042824] text-white select-none border-r border-white/10">
+        <div className="flex h-full flex-col bg-gradient-to-b from-[#064E43] via-[#05443A] to-[#04362E] text-white select-none border-r border-white/10">
           {/* Brand Logo */}
           <div
             className={`flex items-center gap-3 px-4 h-16 border-b border-white/10 shrink-0 ${isCollapsed ? 'justify-center px-2' : ''
               }`}
           >
-              <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-emerald-400 to-teal-600 text-white shadow-md shadow-emerald-950/40 ring-1 ring-white/20 shrink-0">
+              <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-[#0D9F83] to-teal-600 text-white shadow-md shadow-emerald-950/40 ring-1 ring-white/20 shrink-0">
                 <Store className="h-5 w-5" />
               </div>
               {!isCollapsed && (
@@ -170,8 +181,8 @@ export default function AppLayout() {
                         <h1 className="text-sm font-extrabold tracking-tight text-white truncate">
                           {t(lang, 'appName')}
                         </h1>
-                        <span className="rounded bg-emerald-400/20 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider text-emerald-200">
-                          POS
+                        <span className="rounded-full border border-emerald-400/40 bg-emerald-400/15 px-1.5 py-0.5 text-[9px] font-bold tracking-wider text-emerald-200">
+                          {isOwner ? 'Owner' : 'Staff'}
                         </span>
                       </div>
                       <p className="text-[11px] text-emerald-200/75 truncate">
@@ -202,16 +213,13 @@ export default function AppLayout() {
                               className={({ isActive }) =>
                                 `group relative flex items-center justify-between rounded-xl px-3 py-2.5 text-[13px] font-semibold transition-all duration-150 cursor-pointer ${isCollapsed ? 'justify-center px-2' : ''
                                 } ${isActive
-                                  ? 'bg-emerald-500 text-white shadow-lg shadow-emerald-950/40 ring-1 ring-white/15'
+                                  ? 'bg-[#0D9F83] text-white shadow-lg shadow-emerald-950/40 ring-1 ring-white/15'
                                   : 'text-emerald-100/80 hover:bg-white/8 hover:text-white'
                                 }`
                               }
                             >
                               {({ isActive }) => (
                                 <>
-                                  {isActive && !isCollapsed && (
-                                    <span className="absolute left-0 top-2 bottom-2 w-1 rounded-r-full bg-white" />
-                                  )}
                                   <span className="flex items-center gap-3 min-w-0">
                                     <Icon
                                       className={`h-[18px] w-[18px] shrink-0 transition-transform duration-150 ${isActive ? 'text-white' : 'text-emerald-300/80 group-hover:text-white'
@@ -233,41 +241,6 @@ export default function AppLayout() {
                     </div>
                   ))}
                 </nav>
-
-                {/* Bottom Store Profile & Logout */}
-                  <div className="p-3 space-y-2 border-t border-white/10 bg-black/10 shrink-0">
-                    {!isCollapsed && (
-                          <div className="flex items-center gap-2.5 rounded-xl bg-white/8 px-3 py-2.5 ring-1 ring-white/10">
-                            <div className="flex h-8 w-8 items-center justify-center rounded-full bg-gradient-to-br from-amber-300 to-amber-500 text-xs font-extrabold text-slate-900 shrink-0 shadow-xs">
-                              {(user?.name || 'O')[0].toUpperCase()}
-                            </div>
-                            <div className="min-w-0 flex-1">
-                              <p className="text-xs font-bold text-white truncate">
-                                {user?.name || 'Shop Owner'}
-                              </p>
-                              <div className="flex items-center gap-1.5 mt-0.5">
-                                <span
-                                  className={`h-1.5 w-1.5 rounded-full ${isOnline ? 'bg-emerald-400' : 'bg-amber-400'
-                                    }`}
-                                />
-                                <p className="text-[10px] text-emerald-200/80 truncate">
-                                  {isOwner ? 'Owner' : `Counter ${user?.assignedCounter || 'C1'}`} •{' '}
-                                  {isOnline ? 'Online' : 'Offline'}
-                                </p>
-                              </div>
-                            </div>
-                          </div>
-          )}
-                          <button
-                            type="button"
-                            onClick={handleLogout}
-                            title={isCollapsed ? t(lang, 'logout') : undefined}
-                            className="w-full flex items-center justify-center gap-2 rounded-xl bg-white/5 px-3 py-2.5 text-xs font-semibold text-rose-200 hover:bg-rose-500/20 hover:text-white transition cursor-pointer"
-                          >
-                            <LogOut className="h-4 w-4 shrink-0" />
-                            {!isCollapsed && <span>{t(lang, 'logout')}</span>}
-                          </button>
-                        </div>
                       </div>
                     );
   }
@@ -276,7 +249,7 @@ export default function AppLayout() {
                     const contentPadClass = sidebarCollapsed ? 'md:pl-20' : 'md:pl-60';
 
                     return (
-                    <div className="flex min-h-screen bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
+                    <div className="flex min-h-screen bg-[#F7F9FA] text-slate-900 dark:bg-slate-950 dark:text-slate-100">
                       {/* Desktop Fixed Dark-Emerald Sidebar */}
                       <aside
                         className={`hidden md:block md:fixed md:inset-y-0 z-30 transition-all duration-200 ${sidebarWidthClass}`}
@@ -318,7 +291,7 @@ export default function AppLayout() {
                       {/* Main Content Wrapper */}
                       <div className={`flex-1 flex flex-col min-w-0 transition-all duration-200 ${contentPadClass}`}>
                         {/* Top Deep-Emerald Header Bar (Desktop + Mobile) */}
-                        <header className="sticky top-0 z-20 flex h-16 items-center justify-between bg-[#063b36] px-3 sm:px-6 text-white shadow-sm border-b border-white/10">
+                        <header className="sticky top-0 z-20 flex h-16 items-center justify-between bg-[#064E43] px-3 sm:px-6 text-white shadow-sm border-b border-white/10">
                           <div className="flex items-center gap-3 min-w-0">
                             {/* Desktop Collapse Toggle */}
                             <button
@@ -429,6 +402,16 @@ export default function AppLayout() {
                                 </p>
                               </div>
                             </div>
+
+                            <button
+                              type="button"
+                              onClick={handleLogout}
+                              title={t(lang, 'logout')}
+                              className="inline-flex items-center gap-1.5 rounded-xl bg-rose-500/20 border border-rose-400/30 px-2.5 py-1.5 text-[11px] font-bold text-rose-100 hover:bg-rose-500 hover:text-white transition cursor-pointer"
+                            >
+                              <LogOut className="h-3.5 w-3.5 shrink-0" />
+                              <span className="hidden sm:inline">{t(lang, 'logout')}</span>
+                            </button>
                           </div>
                         </header>
 

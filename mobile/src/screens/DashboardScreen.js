@@ -120,7 +120,10 @@ export default function DashboardScreen() {
       entry.sales += Number(b.grandTotal || 0);
       for (const item of b.items || []) {
         const prod = prodMap.get(item.productId);
-        const unitCost = prod ? Number(prod.purchasePrice || 0) : Number(item.sellingPrice || 0) * 0.82;
+        const unitCost =
+          prod && Number(prod.purchasePrice) > 0
+            ? Number(prod.purchasePrice)
+            : Number(item.sellingPrice || 0) * 0.85;
         const qtyEq = item.isLoose ? Number(item.weightGrams || 0) / 1000 : Number(item.qty || 0);
         entry.profit += Number(item.lineTotal || 0) - unitCost * qtyEq;
       }
@@ -212,10 +215,16 @@ export default function DashboardScreen() {
         <View style={styles.heroCard}>
           <View style={styles.heroTop}>
             <View>
-              <Text style={styles.heroEyebrow}>TODAY&apos;S SALES</Text>
-              <Text style={styles.heroAmount}>{formatINR(stats.todaySales)}</Text>
+              <Text style={styles.heroEyebrow}>
+                {isOwner ? 'TOTAL SALES' : "TODAY'S SALES"}
+              </Text>
+              <Text style={styles.heroAmount}>
+                {formatINR(isOwner ? stats.totalSales : stats.todaySales)}
+              </Text>
               <Text style={styles.heroSub}>
-                {stats.todayCount} bill(s) today • All-time: {formatINR(stats.totalSales)}
+                {isOwner
+                  ? `Today: ${formatINR(stats.todaySales)} (${stats.todayCount} bills)`
+                  : `${stats.todayCount} bill(s) today • All-time: ${formatINR(stats.totalSales)}`}
               </Text>
             </View>
             <View style={styles.heroIconBox}>
@@ -372,6 +381,38 @@ export default function DashboardScreen() {
               <Text style={[styles.rowVal, { color: '#d97706' }]}>{formatINR(stats.udhaarTotal)}</Text>
             </View>
           </View>
+
+          {/* Day-by-Day Sales (Owner Only) */}
+          {isOwner && stats.dailyHistory.length > 0 && (
+            <View style={[styles.card, isWide && { flex: 1 }]}>
+              <View style={[styles.cardHeader, { justifyContent: 'space-between' }]}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                  <TrendingUp color="#0d9488" size={18} />
+                  <Text style={styles.cardTitle}>Day-by-Day Sales</Text>
+                </View>
+                <TouchableOpacity onPress={() => navigation.navigate('Bills')}>
+                  <Text style={{ fontSize: 11, fontWeight: '800', color: '#0d9488' }}>
+                    Full History →
+                  </Text>
+                </TouchableOpacity>
+              </View>
+              {stats.dailyHistory.slice(0, 7).map((d) => (
+                <View key={d.date} style={styles.lowRow}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={{ fontWeight: '700', color: '#0f172a', fontSize: 12 }}>
+                      {d.date}
+                    </Text>
+                    <Text style={{ fontSize: 10, color: '#64748b' }}>
+                      {d.bills} bill(s) • Profit: {formatINR(d.profit)}
+                    </Text>
+                  </View>
+                  <Text style={{ fontWeight: '800', color: '#0d9488', fontSize: 13 }}>
+                    {formatINR(d.sales)}
+                  </Text>
+                </View>
+              ))}
+            </View>
+          )}
 
           {/* Top Selling Items */}
           <View style={[styles.card, isWide && { flex: 1 }]}>

@@ -1,9 +1,16 @@
 @import "tailwindcss";
 @custom-variant dark (&:where(.dark, .dark *));
 
+:root {
+  --brand-deep: #064E43;
+  --brand-teal: #0D9F83;
+  --surface-bg: #F7F9FA;
+}
+
 @layer base {
   body {
-    font-family: 'Inter', 'Noto Sans Devanagari', system-ui, -apple-system, sans-serif;
+    font-family: 'Plus Jakarta Sans', 'Inter', 'Noto Sans Devanagari', system-ui, -apple-system, sans-serif;
+    background-color: var(--surface-bg);
     -webkit-tap-highlight-color: transparent;
   }
 

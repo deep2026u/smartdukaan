@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { useDispatch } from 'react-redux';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
@@ -18,9 +19,20 @@ import { showToast } from '../store/uiSlice';
 
 export default function InventoryPage() {
   const dispatch = useDispatch();
+  const [searchParams] = useSearchParams();
   const isCloud = Boolean(localStorage.getItem('sd_token'));
 
-  const [tab, setTab] = useState('movements'); // 'movements' | 'expiry' | 'suppliers'
+  const [tab, setTab] = useState(() => {
+    const t = searchParams.get('tab');
+    return t === 'suppliers' || t === 'expiry' || t === 'movements' ? t : 'movements';
+  });
+
+  useEffect(() => {
+    const t = searchParams.get('tab');
+    if (t === 'suppliers' || t === 'expiry' || t === 'movements') {
+      setTab(t);
+    }
+  }, [searchParams]);
   const [products, setProducts] = useState([]);
   const [suppliers, setSuppliers] = useState([]);
   const [movements, setMovements] = useState([]);

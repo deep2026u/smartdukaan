@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { useDispatch, useSelector } from 'react-redux';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
@@ -17,15 +18,32 @@ import { db, dedupeCustomersAndBills, pullLatestFromCloud } from '../services/db
 import { customerApi } from '../services/api';
 import { formatDateTime, formatINR } from '../utils/formatters';
 import { showToast } from '../store/uiSlice';
+import Pagination from '../components/common/Pagination';
+
+const CUSTOMERS_PER_PAGE = 10;
 
 export default function CustomersPage() {
   const dispatch = useDispatch();
+  const [searchParams] = useSearchParams();
   const shop = useSelector((s) => s.auth.shop);
   const lang = useSelector((s) => s.ui.lang);
 
   const [customers, setCustomers] = useState([]);
+  const [bills, setBills] = useState([]);
+  const [udhaarTxns, setUdhaarTxns] = useState([]);
   const [search, setSearch] = useState('');
-  const [filter, setFilter] = useState('udhaar'); // 'udhaar' | 'all'
+  const [filter, setFilter] = useState(() => {
+    const t = searchParams.get('tab');
+    return t === 'khata' || t === 'regular' || t === 'udhaar' ? t : 'udhaar';
+  });
+
+  useEffect(() => {
+    const t = searchParams.get('tab');
+    if (t === 'khata' || t === 'regular' || t === 'udhaar') {
+      setFilter(t);
+    }
+  }, [searchParams]);
+  const [page, setPage] = useState(1);
 
   const [addOpen, setAddOpen] = useState(false);
   const [newCust, setNewCust] = useState({ name: '', phone: '', udhaarBalance: '' });
@@ -41,17 +59,29 @@ export default function CustomersPage() {
 
   async function loadCustomers(shouldPull = false) {
     await dedupeCustomersAndBills();
-    const all = await db.customers.toArray();
+    const [all, allBills, allTxns] = await Promise.all([
+      db.customers.toArray(),
+      db.bills.toArray(),
+      db.udhaarTransactions.toArray(),
+    ]);
     all.sort((a, b) => (b.udhaarBalance || 0) - (a.udhaarBalance || 0));
     setCustomers(all);
+    setBills(allBills);
+    setUdhaarTxns(allTxns);
 
     if (shouldPull && navigator.onLine && localStorage.getItem('sd_token')) {
       const res = await pullLatestFromCloud().catch(() => null);
       if (res?.pulled) {
         await dedupeCustomersAndBills();
-        const fresh = await db.customers.toArray();
+        const [fresh, freshBills, freshTxns] = await Promise.all([
+          db.customers.toArray(),
+          db.bills.toArray(),
+          db.udhaarTransactions.toArray(),
+        ]);
         fresh.sort((a, b) => (b.udhaarBalance || 0) - (a.udhaarBalance || 0));
         setCustomers(fresh);
+        setBills(freshBills);
+        setUdhaarTxns(freshTxns);
       }
     }
   }
@@ -60,23 +90,105 @@ export default function CustomersPage() {
     loadCustomers(true);
   }, []);
 
+  const {
+    udhaarPhoneSet,
+    udhaarCustIdSet,
+    billCountByPhone,
+    creditByPhone,
+    spentByPhone,
+    paidByCustId,
+  } = useMemo(() => {
+    const phoneSet = new Set();
+    const idSet = new Set();
+    const counts = new Map();
+    const credits = new Map();
+    const spent = new Map();
+    const paid = new Map();
+    for (const b of bills) {
+      if (b.status === 'returned' || b.status === 'cancelled') continue;
+      const p = String(b.customer?.phone || '').replace(/\D/g, '').slice(-10);
+      if (p) {
+        counts.set(p, (counts.get(p) || 0) + 1);
+        spent.set(p, (spent.get(p) || 0) + Number(b.grandTotal || 0));
+      }
+      const udhAmt =
+        b.payment?.mode === 'udhaar'
+          ? Number(b.payment?.udhaarAmount ?? b.grandTotal ?? 0)
+          : Number(b.payment?.udhaarAmount || 0);
+      if (p && udhAmt > 0) {
+        phoneSet.add(p);
+        credits.set(p, (credits.get(p) || 0) + udhAmt);
+      }
+    }
+    for (const tx of udhaarTxns) {
+      if (tx.customerId) {
+        idSet.add(tx.customerId);
+        if (tx.type === 'payment') {
+          paid.set(tx.customerId, (paid.get(tx.customerId) || 0) + Number(tx.amount || 0));
+        }
+      }
+    }
+    return {
+      udhaarPhoneSet: phoneSet,
+      udhaarCustIdSet: idSet,
+      billCountByPhone: counts,
+      creditByPhone: credits,
+      spentByPhone: spent,
+      paidByCustId: paid,
+    };
+  }, [bills, udhaarTxns]);
+
   const stats = useMemo(() => {
     const totalUdhaar = customers.reduce(
       (sum, c) => sum + Math.max(0, Number(c.udhaarBalance || 0)),
       0
     );
     const pendingCount = customers.filter((c) => Number(c.udhaarBalance || 0) > 0).length;
-    return { totalUdhaar, pendingCount };
-  }, [customers]);
+    const khataCount = customers.filter((c) => {
+      const p = String(c.phone || '').replace(/\D/g, '').slice(-10);
+      return (
+        Number(c.udhaarBalance || 0) !== 0 ||
+        udhaarPhoneSet.has(p) ||
+        udhaarCustIdSet.has(c.id) ||
+        udhaarCustIdSet.has(c._id)
+      );
+    }).length;
+    const regularCount = customers.filter((c) => {
+      const p = String(c.phone || '').replace(/\D/g, '').slice(-10);
+      return Number(c.udhaarBalance || 0) === 0 && !udhaarPhoneSet.has(p) && (billCountByPhone.get(p) || 0) >= 2;
+    }).length;
+    return { totalUdhaar, pendingCount, khataCount, regularCount };
+  }, [customers, udhaarPhoneSet, udhaarCustIdSet, billCountByPhone]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return customers.filter((c) => {
-      if (filter === 'udhaar' && Number(c.udhaarBalance || 0) <= 0) return false;
+      const p = String(c.phone || '').replace(/\D/g, '').slice(-10);
+      const bal = Number(c.udhaarBalance || 0);
+      const isKhata =
+        bal !== 0 ||
+        udhaarPhoneSet.has(p) ||
+        udhaarCustIdSet.has(c.id) ||
+        udhaarCustIdSet.has(c._id);
+      const isRegular = bal === 0 && !udhaarPhoneSet.has(p) && (billCountByPhone.get(p) || 0) >= 2;
+
+      if (filter === 'udhaar' && bal <= 0) return false;
+      if (filter === 'khata' && !isKhata) return false;
+      if (filter === 'regular' && !isRegular) return false;
       if (!q) return true;
       return c.name?.toLowerCase().includes(q) || c.phone?.includes(q);
     });
-  }, [customers, search, filter]);
+  }, [customers, search, filter, udhaarPhoneSet, udhaarCustIdSet, billCountByPhone]);
+
+  useEffect(() => {
+    setPage(1);
+  }, [search, filter]);
+
+  const paginatedCustomers = useMemo(() => {
+    const totalPages = Math.max(1, Math.ceil(filtered.length / CUSTOMERS_PER_PAGE));
+    const safePage = Math.min(page, totalPages);
+    return filtered.slice((safePage - 1) * CUSTOMERS_PER_PAGE, safePage * CUSTOMERS_PER_PAGE);
+  }, [filtered, page]);
 
   async function handleAddCustomer(e) {
     e.preventDefault();
@@ -261,10 +373,10 @@ export default function CustomersPage() {
         <div className="rounded-2xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
           <p className="text-xs font-semibold text-slate-500 flex items-center gap-1">
             <Users className="h-3.5 w-3.5 text-teal-600" />
-            Total Customers
+            Udhaar Khata Accounts
           </p>
           <p className="mt-1 text-2xl font-extrabold text-slate-900 dark:text-white">
-            {customers.length}
+            {stats.khataCount}
           </p>
         </div>
         <div className="rounded-2xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
@@ -287,16 +399,17 @@ export default function CustomersPage() {
             className="w-full rounded-2xl border border-slate-200 bg-white py-2.5 pl-10 pr-4 text-sm focus:border-teal-500 focus:outline-none dark:border-slate-800 dark:bg-slate-900"
           />
         </div>
-        <div className="flex gap-2">
+        <div className="flex gap-2 flex-wrap">
           {[
             { id: 'udhaar', label: `Pending Udhaar (${stats.pendingCount})` },
-            { id: 'all', label: `All Customers (${customers.length})` },
+            { id: 'khata', label: `Udhaar History (${stats.khataCount})` },
+            { id: 'regular', label: `Regular (${stats.regularCount})` },
           ].map((tab) => (
             <button
               key={tab.id}
               type="button"
               onClick={() => setFilter(tab.id)}
-              className={`rounded-2xl px-4 py-2.5 text-xs font-bold transition ${
+              className={`rounded-2xl px-4 py-2.5 text-xs font-bold transition cursor-pointer ${
                 filter === tab.id
                   ? 'bg-slate-900 text-white dark:bg-teal-600'
                   : 'bg-white border border-slate-200 text-slate-600 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300'
@@ -310,8 +423,33 @@ export default function CustomersPage() {
 
       {/* Customers List */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-        {filtered.map((c) => {
-          const hasDue = Number(c.udhaarBalance || 0) > 0;
+        {paginatedCustomers.map((c) => {
+          const bal = Number(c.udhaarBalance || 0);
+          const hasDue = bal > 0;
+          const pKey = String(c.phone || '').replace(/\D/g, '').slice(-10);
+          const totalCredit = creditByPhone.get(pKey) || 0;
+          const paidTxnSum = Math.max(paidByCustId.get(c.id) || 0, paidByCustId.get(c._id) || 0);
+          const settledAmt = Math.max(paidTxnSum, Math.max(0, totalCredit - Math.max(0, bal)));
+          const totalSpent = spentByPhone.get(pKey) || 0;
+          const billCount = billCountByPhone.get(pKey) || 0;
+
+          const label = hasDue
+            ? 'Udhaar Due'
+            : bal < 0
+              ? 'Advance (Jama)'
+              : settledAmt > 0
+                ? 'Settled (Paid)'
+                : billCount > 0
+                  ? `Total Spent (${billCount} bill${billCount === 1 ? '' : 's'})`
+                  : 'Account Settled';
+          const displayAmount = hasDue
+            ? bal
+            : bal < 0
+              ? Math.abs(bal)
+              : settledAmt > 0
+                ? settledAmt
+                : totalSpent;
+
           return (
             <div
               key={c.id}
@@ -323,63 +461,72 @@ export default function CustomersPage() {
                   <p className="text-xs font-mono text-slate-500">+91 {c.phone}</p>
                 </div>
                 <div className="text-right">
-                  <p className="text-[11px] font-semibold text-slate-400">
-                    {hasDue
-                      ? 'Udhaar Due'
-                      : Number(c.udhaarBalance || 0) < 0
-                        ? 'Advance (Jama)'
-                        : 'Account Settled'}
-                  </p>
+                  <p className="text-[11px] font-semibold text-slate-400">{label}</p>
                   <p
                     className={`text-lg font-extrabold ${
                       hasDue ? 'text-amber-600' : 'text-emerald-600'
                     }`}
                   >
-                    {formatINR(Math.abs(c.udhaarBalance || 0))}
+                    {formatINR(displayAmount)}
                   </p>
                 </div>
               </div>
 
-              <div className="flex items-center justify-between gap-2 pt-3 border-t border-slate-100 dark:border-slate-800">
-                <button
-                  type="button"
-                  onClick={() => openLedger(c)}
-                  className="flex items-center gap-1 rounded-xl border border-slate-200 px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
-                >
-                  <History className="h-3.5 w-3.5" />
-                  Khata History
-                </button>
-
-                <div className="flex items-center gap-1.5">
-                  {hasDue && (
-                    <>
-                      <a
-                        href={buildReminderUrl(c)}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="flex items-center gap-1 rounded-xl bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-700 hover:bg-emerald-100 dark:bg-emerald-950/50 dark:text-emerald-300"
-                      >
-                        <MessageCircle className="h-3.5 w-3.5" />
-                        Remind
-                      </a>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setPayCustomer(c);
-                          setPayAmount(String(c.udhaarBalance));
-                        }}
-                        className="rounded-xl bg-teal-600 px-3 py-2 text-xs font-bold text-white hover:bg-teal-700"
-                      >
-                        Collect ₹
-                      </button>
-                    </>
-                  )}
+              {(totalCredit > 0 || settledAmt > 0) && (
+                <div className="grid grid-cols-3 gap-2 rounded-xl bg-slate-50 px-3 py-2 text-center text-[11px] dark:bg-slate-800/60">
+                  <div>
+                    <p className="font-semibold text-slate-400">Total Udhaar</p>
+                    <p className="font-extrabold text-slate-800 dark:text-slate-100">
+                      {formatINR(Math.max(totalCredit, settledAmt + Math.max(0, bal)))}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="font-semibold text-emerald-600/80">Paid</p>
+                    <p className="font-extrabold text-emerald-600">{formatINR(settledAmt)}</p>
+                  </div>
+                  <div>
+                    <p className="font-semibold text-amber-600/80">Remaining</p>
+                    <p className="font-extrabold text-amber-600">
+                      {formatINR(Math.max(0, bal))}
+                    </p>
+                  </div>
                 </div>
-              </div>
+              )}
+
+              {hasDue && (
+                <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+                  <a
+                    href={buildReminderUrl(c)}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="flex items-center gap-1 rounded-xl bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-700 hover:bg-emerald-100 dark:bg-emerald-950/50 dark:text-emerald-300"
+                  >
+                    <MessageCircle className="h-3.5 w-3.5" />
+                    Remind
+                  </a>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPayCustomer(c);
+                      setPayAmount(String(c.udhaarBalance));
+                    }}
+                    className="rounded-xl bg-teal-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-teal-700 cursor-pointer"
+                  >
+                    Collect ₹
+                  </button>
+                </div>
+              )}
             </div>
           );
         })}
       </div>
+
+      <Pagination
+        page={page}
+        totalItems={filtered.length}
+        pageSize={CUSTOMERS_PER_PAGE}
+        onPageChange={setPage}
+      />
 
       {/* Add Customer Modal */}
       <AnimatePresence>
