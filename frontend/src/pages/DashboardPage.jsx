@@ -23,7 +23,7 @@ import {
   X,
   CalendarDays,
 } from 'lucide-react';
-import { db, pullLatestFromCloud } from '../services/db';
+import { db, pullLatestFromCloud, syncPendingBillsToServer, dedupeCustomersAndBills } from '../services/db';
 import { staffApi, cashApi } from '../services/api';
 import { PRODUCT_CATEGORIES } from '../utils/demoData';
 import { formatDateTime, formatINR } from '../utils/formatters';
@@ -59,6 +59,7 @@ export default function DashboardPage() {
       let staffRes = null;
       let cashRes = null;
       if (navigator.onLine && localStorage.getItem('sd_token')) {
+        await syncPendingBillsToServer().catch(() => {});
         const [, sRes, cRes] = await Promise.all([
           pullLatestFromCloud().catch(() => {}),
           staffApi.list().catch(() => null),
@@ -67,6 +68,7 @@ export default function DashboardPage() {
         staffRes = sRes;
         cashRes = cRes;
       }
+      await dedupeCustomersAndBills();
       const [b, p, c, u] = await Promise.all([
         db.bills.toArray(),
         db.products.toArray(),

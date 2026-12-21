@@ -87,6 +87,65 @@ export async function ensureSeeded() {
   if (shopCount === 0) {
     await db.shopProfile.put(DEFAULT_SHOP);
   }
+
+  await dedupeCustomersAndBills();
+}
+
+/**
+ * Removes duplicate customer rows (by 10-digit phone) and duplicate bill rows (by clientTxnId / _id)
+ * from IndexedDB, preferring cloud-backed records (_id).
+ */
+export async function dedupeCustomersAndBills() {
+  await db.transaction('rw', db.customers, db.bills, async () => {
+    const allCusts = await db.customers.toArray();
+    const byPhone = new Map();
+    const custIdsToDelete = [];
+    for (const c of allCusts) {
+      const phoneKey = String(c.phone || '').replace(/\D/g, '').slice(-10);
+      if (!phoneKey) continue;
+      const prev = byPhone.get(phoneKey);
+      if (!prev) {
+        byPhone.set(phoneKey, c);
+      } else {
+        // Prefer cloud record (_id present or id === _id) over local cust-* record
+        const prevIsCloud = Boolean(prev._id && prev.id === prev._id);
+        const currIsCloud = Boolean(c._id && c.id === c._id);
+        if (currIsCloud && !prevIsCloud) {
+          custIdsToDelete.push(prev.id);
+          byPhone.set(phoneKey, c);
+        } else {
+          custIdsToDelete.push(c.id);
+        }
+      }
+    }
+    if (custIdsToDelete.length) {
+      await db.customers.bulkDelete(custIdsToDelete);
+    }
+
+    const allBills = await db.bills.toArray();
+    const byTxn = new Map();
+    const billIdsToDelete = [];
+    for (const b of allBills) {
+      const key = b.clientTxnId || b._id || b.id;
+      if (!key) continue;
+      const prev = byTxn.get(key);
+      if (!prev) {
+        byTxn.set(key, b);
+      } else {
+        const prevSynced = prev.syncStatus === 'synced' || Boolean(prev._id);
+        const currSynced = b.syncStatus === 'synced' || Boolean(b._id);
+        if (currSynced && !prevSynced) {
+          billIdsToDelete.push(prev.id);
+          byTxn.set(key, b);
+        } else {
+          billIdsToDelete.push(b.id);
+        }
+      }
+    }
+    if (billIdsToDelete.length) {
+      await db.bills.bulkDelete(billIdsToDelete);
+    }
+  });
 }
 
 export async function clearAllLocalData() {
@@ -191,12 +250,21 @@ export async function pullLatestFromCloud() {
   if (Array.isArray(billRes.data?.bills)) {
     await db.transaction('rw', db.bills, async () => {
       for (const b of billRes.data.bills) {
-        const existing = b.clientTxnId
-          ? await db.bills.where('clientTxnId').equals(b.clientTxnId).first()
-          : null;
+        const matches = await db.bills
+          .filter(
+            (x) =>
+              (b.clientTxnId && x.clientTxnId === b.clientTxnId) ||
+              (b._id && (x._id === b._id || x.id === b._id))
+          )
+          .toArray();
+        const keepId = matches.find((m) => m.id === b._id)?.id || matches[0]?.id || b._id;
+        const extraIds = matches.map((m) => m.id).filter((id) => id !== keepId);
+        if (extraIds.length) {
+          await db.bills.bulkDelete(extraIds);
+        }
         await db.bills.put({
           ...b,
-          id: existing?.id || b._id,
+          id: keepId,
           _id: b._id,
           createdAt: b.clientCreatedAt || b.createdAt,
           syncStatus: 'synced',
@@ -205,8 +273,26 @@ export async function pullLatestFromCloud() {
     });
   }
   if (Array.isArray(custRes.data?.customers)) {
-    const mappedCusts = custRes.data.customers.map((c) => ({ ...c, id: c._id }));
-    await db.customers.bulkPut(mappedCusts);
+    await db.transaction('rw', db.customers, async () => {
+      const localCusts = await db.customers.toArray();
+      const cloudPhones = new Set();
+      for (const c of custRes.data.customers) {
+        const cleanPhone = String(c.phone || '').replace(/\D/g, '').slice(-10);
+        if (cleanPhone) cloudPhones.add(cleanPhone);
+      }
+      // Remove any local/stale customer rows with matching phone (e.g. cust-*) so cloud _id is the single source of truth
+      const toDelete = localCusts
+        .filter((lc) => {
+          const lp = String(lc.phone || '').replace(/\D/g, '').slice(-10);
+          return lp && cloudPhones.has(lp);
+        })
+        .map((lc) => lc.id);
+      if (toDelete.length) {
+        await db.customers.bulkDelete(toDelete);
+      }
+      const mappedCusts = custRes.data.customers.map((c) => ({ ...c, id: c._id }));
+      await db.customers.bulkPut(mappedCusts);
+    });
   }
 
   return { pulled: true, shop: shopRes.data?.shop || null };

@@ -12,7 +12,7 @@ import {
   CalendarDays,
   Printer,
 } from 'lucide-react';
-import { db, syncPendingBillsToServer, pullLatestFromCloud, returnOrCancelBill } from '../services/db';
+import { db, syncPendingBillsToServer, pullLatestFromCloud, returnOrCancelBill, dedupeCustomersAndBills } from '../services/db';
 import { billApi, cashApi } from '../services/api';
 import { formatDateTime, formatINR, buildWhatsAppBillUrl } from '../utils/formatters';
 import { setIsSyncing, setPendingSyncCount, showToast } from '../store/uiSlice';
@@ -50,6 +50,7 @@ export default function BillsPage() {
         localStorage.setItem('sd_cash_entries', JSON.stringify(cRes.data.entries));
       }
     }
+    await dedupeCustomersAndBills();
     const [all, prods] = await Promise.all([
       db.bills.orderBy('createdAt').reverse().toArray(),
       db.products.toArray(),
@@ -76,8 +77,28 @@ export default function BillsPage() {
     const totalSales = activeBills.reduce((sum, b) => sum + (b.grandTotal || 0), 0);
     const cashTotal = activeBills.reduce((sum, b) => sum + (b.payment?.cashAmount || 0), 0);
     const upiTotal = activeBills.reduce((sum, b) => sum + (b.payment?.upiAmount || 0), 0);
+    const udhaarTotal = activeBills.reduce(
+      (sum, b) =>
+        sum +
+        Number(
+          b.payment?.udhaarAmount ?? (b.payment?.mode === 'udhaar' ? b.grandTotal : 0) ?? 0
+        ),
+      0
+    );
+    const udhaarCount = activeBills.filter(
+      (b) =>
+        Number(b.payment?.udhaarAmount || 0) > 0 || b.payment?.mode === 'udhaar'
+    ).length;
     const pendingCount = scoped.filter((b) => b.syncStatus === 'pending').length;
-    return { totalSales, totalCount: activeBills.length, cashTotal, upiTotal, pendingCount };
+    return {
+      totalSales,
+      totalCount: activeBills.length,
+      cashTotal,
+      upiTotal,
+      udhaarTotal,
+      udhaarCount,
+      pendingCount,
+    };
   }, [bills, counterFilter]);
 
   async function handleReturnBill(bill) {
@@ -387,7 +408,7 @@ export default function BillsPage() {
       </div>
 
       {/* Summary Cards */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
         <div className="rounded-2xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
           <p className="text-xs font-semibold text-slate-500 flex items-center gap-1">
             <IndianRupee className="h-3.5 w-3.5 text-teal-600" />
@@ -413,7 +434,15 @@ export default function BillsPage() {
             <span className="text-teal-600">{formatINR(stats.upiTotal)}</span>
           </p>
         </div>
-        <div className="rounded-2xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
+        <div className="rounded-2xl border border-amber-200 bg-amber-50/50 p-4 dark:border-amber-900/50 dark:bg-amber-950/20">
+          <p className="text-xs font-semibold text-amber-700 dark:text-amber-300">
+            Udhaar Bills ({stats.udhaarCount})
+          </p>
+          <p className="mt-1 text-xl font-extrabold text-amber-600 dark:text-amber-400">
+            {formatINR(stats.udhaarTotal)}
+          </p>
+        </div>
+        <div className="col-span-2 sm:col-span-1 rounded-2xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
           <p className="text-xs font-semibold text-slate-500">Pending Sync</p>
           <p
             className={`mt-1 text-xl font-extrabold ${

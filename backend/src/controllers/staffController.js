@@ -74,6 +74,17 @@ export async function updateStaff(req, res, next) {
     }
 
     if (req.body.name !== undefined) target.name = String(req.body.name).trim();
+    if (req.body.phone !== undefined && target.role !== 'owner') {
+      const cleanPhone = String(req.body.phone || '').replace(/\D/g, '').slice(-10);
+      if (cleanPhone.length < 10) {
+        return res.status(400).json({ message: 'Enter a valid 10-digit mobile number.' });
+      }
+      const existing = await User.findOne({ phone: cleanPhone, _id: { $ne: target._id } });
+      if (existing) {
+        return res.status(409).json({ message: 'This mobile number is already registered.' });
+      }
+      target.phone = cleanPhone;
+    }
     if (req.body.assignedCounter !== undefined) {
       target.assignedCounter = String(req.body.assignedCounter).trim().toUpperCase() || 'C1';
     }

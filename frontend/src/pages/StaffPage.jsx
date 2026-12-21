@@ -47,6 +47,7 @@ export default function StaffPage() {
   const [modalOpen, setModalOpen] = useState(false);
   const [editingMember, setEditingMember] = useState(null);
   const [form, setForm] = useState(EMPTY_FORM);
+  const [createdCreds, setCreatedCreds] = useState(null);
 
   async function loadStaffData() {
     if (!isCloud) {
@@ -75,10 +76,11 @@ export default function StaffPage() {
       setStaff(staffRes.data?.staff || []);
       setLogs(logRes.data?.logs || []);
     } catch (err) {
-      const msg =
-        err.response?.status === 401
+      const msg = !err.response
+        ? 'Cannot reach backend server. Make sure the backend is running.'
+        : err.response.status === 401
           ? 'Session expired (or JWT secret changed). Please Logout and sign in again.'
-          : err.response?.data?.message || 'Unable to load staff list right now.';
+          : err.response.data?.message || 'Unable to load staff list right now.';
       dispatch(showToast({ message: msg, type: 'error' }));
     } finally {
       setLoading(false);
@@ -125,9 +127,15 @@ export default function StaffPage() {
     }
 
     if (editingMember) {
+      const cleanEditPhone = form.phone.replace(/\D/g, '').slice(-10);
+      if (editingMember.role !== 'owner' && cleanEditPhone.length < 10) {
+        dispatch(showToast({ message: 'Enter a valid 10-digit mobile number.', type: 'error' }));
+        return;
+      }
       try {
         await staffApi.update(editingMember._id, {
           name: form.name.trim(),
+          ...(editingMember.role !== 'owner' ? { phone: cleanEditPhone } : {}),
           assignedCounter: form.assignedCounter,
           permissions: form.permissions,
           ...(form.password.length >= 4 ? { password: form.password } : {}),
@@ -165,10 +173,16 @@ export default function StaffPage() {
         assignedCounter: form.assignedCounter,
         permissions: form.permissions,
       });
+      setCreatedCreds({
+        name: form.name.trim(),
+        phone: cleanPhone,
+        password: form.password,
+        counter: form.assignedCounter,
+      });
       setModalOpen(false);
       setForm(EMPTY_FORM);
       await loadStaffData();
-      dispatch(showToast({ message: 'Cashier account created!', type: 'success' }));
+      dispatch(showToast({ message: 'Cashier account created! Share the login details below.', type: 'success' }));
     } catch (err) {
       dispatch(
         showToast({
@@ -274,6 +288,43 @@ export default function StaffPage() {
       </div>
 
       {/* Tabs */}
+      {createdCreds && (
+        <div className="rounded-2xl border border-emerald-300 bg-emerald-50 p-4 dark:border-emerald-800 dark:bg-emerald-950/40 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="text-xs space-y-1">
+            <p className="font-extrabold text-emerald-900 dark:text-emerald-200">
+              Cashier Login Ready — {createdCreds.name} (Counter {createdCreds.counter})
+            </p>
+            <p className="text-emerald-800 dark:text-emerald-300">
+              Mobile: <strong>{createdCreds.phone}</strong> • Password: <strong>{createdCreds.password}</strong>
+            </p>
+            <p className="text-[11px] text-emerald-700 dark:text-emerald-400">
+              Your cashier can sign in directly on the Login page (no registration needed) and will only access your shop.
+            </p>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                navigator.clipboard?.writeText(
+                  `SmartDukaan Cashier Login\nName: ${createdCreds.name}\nCounter: ${createdCreds.counter}\nMobile: ${createdCreds.phone}\nPassword: ${createdCreds.password}`
+                );
+                dispatch(showToast({ message: 'Credentials copied!', type: 'success' }));
+              }}
+              className="rounded-xl bg-emerald-700 px-3 py-2 text-xs font-bold text-white hover:bg-emerald-800"
+            >
+              Copy Login
+            </button>
+            <button
+              type="button"
+              onClick={() => setCreatedCreds(null)}
+              className="rounded-xl border border-emerald-300 px-2.5 py-2 text-xs font-bold text-emerald-800 dark:text-emerald-200"
+            >
+              Dismiss
+            </button>
+          </div>
+        </div>
+      )}
+
       <div className="flex items-center gap-2">
         <button
           type="button"
@@ -484,7 +535,7 @@ export default function StaffPage() {
                   />
                 </div>
 
-                {!editingMember && (
+                {(!editingMember || editingMember.role !== 'owner') && (
                   <div className="relative">
                     <Phone className="absolute left-3.5 top-3 h-4 w-4 text-slate-400" />
                     <input
@@ -492,7 +543,7 @@ export default function StaffPage() {
                       required
                       value={form.phone}
                       onChange={(e) => setForm({ ...form, phone: e.target.value })}
-                      placeholder="10-digit Mobile Number *"
+                      placeholder="10-digit Login Mobile Number *"
                       className="w-full rounded-xl border border-slate-200 bg-slate-50 py-2.5 pl-10 pr-3 text-sm dark:border-slate-700 dark:bg-slate-800"
                     />
                   </div>

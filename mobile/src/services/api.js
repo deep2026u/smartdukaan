@@ -41,4 +41,8 @@ export const mobileApi = {
   listCashEntries: () => api.get('/cash'),
   createCashEntry: (payload) => api.post('/cash', payload),
   deleteCashEntry: (id) => api.delete(`/cash/${id}`),
+  listStaff: () => api.get('/staff'),
+  createStaff: (payload) => api.post('/staff', payload),
+  updateStaff: (id, payload) => api.put(`/staff/${id}`, payload),
+  deleteStaff: (id) => api.delete(`/staff/${id}`),
 };

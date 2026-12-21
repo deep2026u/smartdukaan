@@ -13,7 +13,7 @@ import {
   ArrowDownLeft,
   ArrowUpRight,
 } from 'lucide-react';
-import { db } from '../services/db';
+import { db, dedupeCustomersAndBills } from '../services/db';
 import { customerApi } from '../services/api';
 import { formatDateTime, formatINR } from '../utils/formatters';
 import { showToast } from '../store/uiSlice';
@@ -40,6 +40,7 @@ export default function CustomersPage() {
   const [ledgerTxns, setLedgerTxns] = useState([]);
 
   async function loadCustomers() {
+    await dedupeCustomersAndBills();
     const all = await db.customers.toArray();
     all.sort((a, b) => (b.udhaarBalance || 0) - (a.udhaarBalance || 0));
     setCustomers(all);

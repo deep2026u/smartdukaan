@@ -300,6 +300,9 @@ export const sqliteDb = {
 
   async upsertCustomer(c) {
     const db = await getDb();
+    if (c.phone) {
+      await db.runAsync('DELETE FROM customers WHERE phone = ? AND id != ?', [c.phone, c.id]);
+    }
     await db.runAsync(
       `INSERT OR REPLACE INTO customers (id, _id, name, phone, udhaarBalance, createdAt)
        VALUES (?, ?, ?, ?, ?, ?)`,

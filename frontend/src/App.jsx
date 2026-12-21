@@ -67,6 +67,9 @@ export default function App() {
   useEffect(() => {
     async function init() {
       await ensureSeeded();
+      if (navigator.onLine && localStorage.getItem('sd_token')) {
+        await syncPendingBillsToServer().catch(() => {});
+      }
       const shop = await db.shopProfile.get('shop-demo-1');
       if (shop) dispatch(setShopProfile(shop));
       const pending = await db.bills.where('syncStatus').equals('pending').count();

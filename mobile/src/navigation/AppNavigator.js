@@ -8,6 +8,7 @@ import {
   BookOpen,
   ReceiptText,
   Boxes,
+  Users,
 } from 'lucide-react-native';
 import { useAppStore } from '../store/useAppStore';
 import LoginScreen from '../screens/LoginScreen';
@@ -17,6 +18,7 @@ import ProductsScreen from '../screens/ProductsScreen';
 import StockScreen from '../screens/StockScreen';
 import CustomersScreen from '../screens/CustomersScreen';
 import BillsScreen from '../screens/BillsScreen';
+import StaffScreen from '../screens/StaffScreen';
 
 const Tab = createBottomTabNavigator();
 
@@ -109,6 +111,15 @@ export default function AppNavigator() {
             tabBarIcon: ({ color, size }) => <ReceiptText color={color} size={size} />,
           }}
         />
+        {isOwner && (
+          <Tab.Screen
+            name="Staff"
+            component={StaffScreen}
+            options={{
+              tabBarIcon: ({ color, size }) => <Users color={color} size={size} />,
+            }}
+          />
+        )}
       </Tab.Navigator>
     </NavigationContainer>
   );
