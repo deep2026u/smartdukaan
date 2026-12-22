@@ -102,18 +102,60 @@ export default function BillsPage() {
     );
     const totalSales = activeBills.reduce((sum, b) => sum + (b.grandTotal || 0), 0);
     const gstTotal = activeBills.reduce((sum, b) => sum + (b.gstTotal || 0), 0);
-    const udhaarCashCollected =
-      counterFilter === 'all'
-        ? udhaarTxns
-            .filter((t) => t.type === 'payment' && t.mode === 'cash')
-            .reduce((s, t) => s + Number(t.amount || 0), 0)
-        : 0;
-    const udhaarUpiCollected =
-      counterFilter === 'all'
-        ? udhaarTxns
-            .filter((t) => t.type === 'payment' && t.mode === 'upi')
-            .reduce((s, t) => s + Number(t.amount || 0), 0)
-        : 0;
+
+    // Map customer id/_id -> normalized 10-digit phone for accurate cross-linking
+    const custPhoneById = new Map();
+    const custByPhone = new Map();
+    for (const c of customers) {
+      const p = String(c.phone || '').replace(/\D/g, '').slice(-10);
+      if (c.id && p) custPhoneById.set(String(c.id), p);
+      if (c._id && p) custPhoneById.set(String(c._id), p);
+      if (p) custByPhone.set(p, c);
+    }
+
+    // Phones that have an Udhaar bill in the currently selected counter scope
+    const scopedUdhaarPhones = new Set();
+    for (const b of activeBills) {
+      const amt = Number(
+        b.payment?.udhaarAmount ?? (b.payment?.mode === 'udhaar' ? b.grandTotal : 0) ?? 0
+      );
+      if (amt > 0 || b.payment?.mode === 'udhaar') {
+        const p = String(b.customer?.phone || '').replace(/\D/g, '').slice(-10);
+        if (p) scopedUdhaarPhones.add(p);
+      }
+    }
+
+    const isTxnInScope = (t) => {
+      if (t.type !== 'payment') return false;
+      if (counterFilter === 'all') return true;
+      const phone = custPhoneById.get(String(t.customerId || ''));
+      return phone ? scopedUdhaarPhones.has(phone) : false;
+    };
+
+    const paymentTxns = udhaarTxns.filter(isTxnInScope);
+    const udhaarCashCollected = paymentTxns
+      .filter((t) => String(t.mode || '').toLowerCase() === 'cash')
+      .reduce((s, t) => s + Number(t.amount || 0), 0);
+    const udhaarUpiCollected = paymentTxns
+      .filter((t) => String(t.mode || '').toLowerCase() === 'upi')
+      .reduce((s, t) => s + Number(t.amount || 0), 0);
+    const udhaarOtherCollected = paymentTxns
+      .filter((t) => {
+        const m = String(t.mode || '').toLowerCase();
+        return m !== 'cash' && m !== 'upi' && m !== 'return_reversal';
+      })
+      .reduce((s, t) => s + Number(t.amount || 0), 0);
+
+    // Udhaar collected on today (or on dateFilter if owner picked a specific day)
+    const todayIso = new Date().toISOString().slice(0, 10);
+    const targetDayIso = dateFilter || todayIso;
+    const udhaarCollectedToday = paymentTxns
+      .filter((t) => (t.createdAt || '').slice(0, 10) === todayIso)
+      .reduce((s, t) => s + Number(t.amount || 0), 0);
+    const udhaarCollectedTargetDay = paymentTxns
+      .filter((t) => (t.createdAt || '').slice(0, 10) === targetDayIso)
+      .reduce((s, t) => s + Number(t.amount || 0), 0);
+
     const cashTotal =
       activeBills.reduce((sum, b) => sum + (b.payment?.cashAmount || 0), 0) + udhaarCashCollected;
     const upiTotal =
@@ -126,26 +168,33 @@ export default function BillsPage() {
         ),
       0
     );
-    const pendingUdhaarDue =
+
+    // Actual remaining Udhaar balance from customers (scoped to counter when filtered)
+    const relevantCustomers =
       counterFilter === 'all'
-        ? Math.max(
-            0,
-            Math.round(
-              customers.reduce((s, c) => s + Math.max(0, Number(c.udhaarBalance || 0)), 0) * 100
-            ) / 100
-          )
-        : Math.max(0, Math.round(udhaarBilledTotal * 100) / 100);
-    const pendingUdhaarCount =
-      counterFilter === 'all'
-        ? customers.filter((c) => Number(c.udhaarBalance || 0) > 0).length
-        : activeBills.filter(
-            (b) => Number(b.payment?.udhaarAmount || 0) > 0 || b.payment?.mode === 'udhaar'
-          ).length;
-    const udhaarCollectedTotal =
-      counterFilter === 'all'
-        ? Math.max(0, Math.round((udhaarBilledTotal - pendingUdhaarDue) * 100) / 100)
-        : 0;
+        ? customers
+        : Array.from(scopedUdhaarPhones)
+            .map((p) => custByPhone.get(p))
+            .filter(Boolean);
+
+    const pendingUdhaarDue = Math.max(
+      0,
+      Math.round(
+        relevantCustomers.reduce((s, c) => s + Math.max(0, Number(c.udhaarBalance || 0)), 0) * 100
+      ) / 100
+    );
+    const pendingUdhaarCount = relevantCustomers.filter(
+      (c) => Number(c.udhaarBalance || 0) > 0
+    ).length;
+
+    const udhaarCollectedFromTxns =
+      udhaarCashCollected + udhaarUpiCollected + udhaarOtherCollected;
+    const udhaarCollectedTotal = Math.max(
+      udhaarCollectedFromTxns,
+      Math.max(0, Math.round((udhaarBilledTotal - pendingUdhaarDue) * 100) / 100)
+    );
     const pendingCount = scoped.filter((b) => b.syncStatus === 'pending').length;
+
     return {
       totalSales,
       gstTotal: Math.round(gstTotal * 100) / 100,
@@ -153,13 +202,18 @@ export default function BillsPage() {
       cashTotal,
       upiTotal,
       udhaarCashCollected,
+      udhaarUpiCollected,
       udhaarTotal: pendingUdhaarDue,
       udhaarCount: pendingUdhaarCount,
       udhaarBilledTotal,
       udhaarCollectedTotal,
+      udhaarCollectedToday,
+      udhaarCollectedTargetDay,
+      targetDayIso,
+      isCustomDay: Boolean(dateFilter),
       pendingCount,
     };
-  }, [bills, counterFilter, customers, udhaarTxns]);
+  }, [bills, counterFilter, customers, udhaarTxns, dateFilter]);
 
   const customerBalanceByPhone = useMemo(() => {
     const map = new Map();
@@ -518,14 +572,19 @@ export default function BillsPage() {
           </p>
         </div>
         <div className="rounded-2xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
-          <p className="text-xs font-semibold text-slate-500">Cash / UPI</p>
+          <p className="text-xs font-semibold text-slate-500">Cash / UPI Collected</p>
           <p className="mt-1 text-sm font-extrabold text-slate-900 dark:text-white">
             {formatINR(stats.cashTotal)} <span className="text-slate-400">/</span>{' '}
             <span className="text-teal-600">{formatINR(stats.upiTotal)}</span>
           </p>
           {stats.udhaarCashCollected > 0 && (
             <p className="mt-0.5 text-[10px] font-medium text-emerald-600">
-              incl. {formatINR(stats.udhaarCashCollected)} Udhaar cash
+              incl. {formatINR(stats.udhaarCashCollected)} Udhaar cash collected
+            </p>
+          )}
+          {stats.udhaarUpiCollected > 0 && (
+            <p className="mt-0.5 text-[10px] font-medium text-teal-600">
+              incl. {formatINR(stats.udhaarUpiCollected)} Udhaar UPI collected
             </p>
           )}
         </div>
@@ -560,14 +619,17 @@ export default function BillsPage() {
             </p>
           )}
         </div>
-        <div className="col-span-2 sm:col-span-1 rounded-2xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
-          <p className="text-xs font-semibold text-slate-500">Pending Sync</p>
-          <p
-            className={`mt-1 text-xl font-extrabold ${
-              stats.pendingCount > 0 ? 'text-amber-500' : 'text-emerald-600'
-            }`}
-          >
-            {stats.pendingCount}
+        <div className="col-span-2 sm:col-span-1 rounded-2xl border border-emerald-200 bg-emerald-50/50 p-4 dark:border-emerald-900/50 dark:bg-emerald-950/20">
+          <p className="text-xs font-semibold text-emerald-700 dark:text-emerald-300">
+            {stats.isCustomDay
+              ? `Udhaar Collected (${new Date(stats.targetDayIso + 'T00:00:00').toLocaleDateString('en-IN', { day: '2-digit', month: 'short' })})`
+              : 'Udhaar Collected Today'}
+          </p>
+          <p className="mt-1 text-xl font-extrabold text-emerald-600 dark:text-emerald-400">
+            {formatINR(stats.udhaarCollectedTargetDay)}
+          </p>
+          <p className="mt-0.5 text-[10px] font-medium text-slate-500">
+            All-time collected: {formatINR(stats.udhaarCollectedTotal)}
           </p>
         </div>
       </div>
@@ -874,22 +936,31 @@ export default function BillsPage() {
                     )}
                     {bill.syncStatus === 'synced' ? 'Synced' : 'Pending Sync'}
                   </span>
-                  <span className="rounded-md bg-slate-100 px-2 py-0.5 text-[10px] font-bold uppercase text-slate-600 dark:bg-slate-800 dark:text-slate-300">
-                    {bill.payment?.mode}
-                  </span>
-                  {bill.payment?.mode === 'udhaar' &&
-                    (() => {
-                      const p = String(bill.customer?.phone || '').replace(/\D/g, '').slice(-10);
-                      const bal = customerBalanceByPhone.get(p);
-                      if (p && bal !== undefined && bal <= 0) {
-                        return (
-                          <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold uppercase text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300">
-                            Settled
-                          </span>
-                        );
-                      }
-                      return null;
-                    })()}
+                  {bill.payment?.mode === 'udhaar' ? (
+                    <span
+                      className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                        (() => {
+                          const p = String(bill.customer?.phone || '').replace(/\D/g, '').slice(-10);
+                          const bal = customerBalanceByPhone.get(p);
+                          return p && bal !== undefined && bal <= 0
+                            ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+                            : 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300';
+                        })()
+                      }`}
+                    >
+                      {(function () {
+                        const p = String(bill.customer?.phone || '').replace(/\D/g, '').slice(-10);
+                        const bal = customerBalanceByPhone.get(p);
+                        return p && bal !== undefined && bal <= 0
+                          ? 'Udhaar Paid'
+                          : 'Udhaar Pending';
+                      })()}
+                    </span>
+                  ) : (
+                    <span className="rounded-md bg-slate-100 px-2 py-0.5 text-[10px] font-bold uppercase text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                      {bill.payment?.mode}
+                    </span>
+                  )}
                   {(bill.status === 'returned' || bill.status === 'cancelled') && (
                     <span className="rounded-full bg-rose-100 px-2 py-0.5 text-[10px] font-bold uppercase text-rose-700 dark:bg-rose-950/60 dark:text-rose-300">
                       {bill.status}

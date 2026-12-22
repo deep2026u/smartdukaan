@@ -273,11 +273,12 @@ export default function CustomersPage() {
       defaultNote = `Received ${formatINR(received)} (Settled ${formatINR(due)} + ${formatINR(extra)} Advance Jama)`;
     }
 
+    const localTxnId = `udh-${Date.now()}`;
     await db.transaction('rw', db.customers, db.udhaarTransactions, async () => {
       await db.customers.update(payCustomer.id, { udhaarBalance: nextBal });
       await db.udhaarTransactions.put({
-        id: `udh-${Date.now()}`,
-        customerId: payCustomer.id,
+        id: localTxnId,
+        customerId: String(payCustomer._id || payCustomer.id),
         type: 'payment',
         amount: recordedAmt,
         mode: payMode,
@@ -288,12 +289,23 @@ export default function CustomersPage() {
 
     if (localStorage.getItem('sd_token') && (payCustomer._id || /^[0-9a-fA-F]{24}$/.test(payCustomer.id))) {
       try {
-        await customerApi.collectUdhaar(payCustomer._id || payCustomer.id, {
+        const { data } = await customerApi.collectUdhaar(payCustomer._id || payCustomer.id, {
           receivedAmount: received,
           mode: payMode,
           overpayAction,
           note: payNote.trim() || defaultNote,
         });
+        if (data?.transaction?._id) {
+          await db.transaction('rw', db.udhaarTransactions, async () => {
+            await db.udhaarTransactions.delete(localTxnId);
+            await db.udhaarTransactions.put({
+              ...data.transaction,
+              id: data.transaction._id,
+              _id: data.transaction._id,
+              customerId: String(data.transaction.customerId || payCustomer._id || payCustomer.id),
+            });
+          });
+        }
       } catch {
         // offline fallback
       }

@@ -233,11 +233,12 @@ export async function pullLatestFromCloud() {
     return { pulled: false };
   }
 
-  const [shopRes, prodRes, billRes, custRes] = await Promise.all([
+  const [shopRes, prodRes, billRes, custRes, udhRes] = await Promise.all([
     shopApi.getProfile(),
     productApi.list({ limit: 500 }),
     billApi.list(),
     customerApi.list(),
+    customerApi.listUdhaarTransactions().catch(() => null),
   ]);
 
   if (shopRes.data?.shop) {
@@ -292,6 +293,36 @@ export async function pullLatestFromCloud() {
       }
       const mappedCusts = custRes.data.customers.map((c) => ({ ...c, id: c._id }));
       await db.customers.bulkPut(mappedCusts);
+    });
+  }
+
+  if (Array.isArray(udhRes?.data?.transactions)) {
+    await db.transaction('rw', db.udhaarTransactions, async () => {
+      const localTxns = await db.udhaarTransactions.toArray();
+      const cloudTxns = udhRes.data.transactions.map((t) => ({
+        ...t,
+        id: t._id,
+        _id: t._id,
+        customerId: String(t.customerId || ''),
+      }));
+      // Remove temporary local udh-* rows that match a cloud transaction so payments never double-count
+      const toDelete = localTxns
+        .filter((lt) => {
+          if (lt._id && cloudTxns.some((ct) => ct._id === lt._id)) return false;
+          if (!String(lt.id || '').startsWith('udh-')) return false;
+          return cloudTxns.some(
+            (ct) =>
+              ct.customerId === String(lt.customerId || '') &&
+              ct.type === lt.type &&
+              Math.abs(Number(ct.amount || 0) - Number(lt.amount || 0)) < 0.01 &&
+              String(ct.mode || '').toLowerCase() === String(lt.mode || '').toLowerCase()
+          );
+        })
+        .map((lt) => lt.id);
+      if (toDelete.length) {
+        await db.udhaarTransactions.bulkDelete(toDelete);
+      }
+      await db.udhaarTransactions.bulkPut(cloudTxns);
     });
   }
 

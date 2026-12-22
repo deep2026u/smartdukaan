@@ -44,6 +44,7 @@ export const billApi = {
 
 export const customerApi = {
   list: () => api.get('/customers'),
+  listUdhaarTransactions: () => api.get('/customers/udhaar-transactions'),
   create: (payload) => api.post('/customers', payload),
   collectUdhaar: (id, payload) => api.post(`/customers/${id}/udhaar-payment`, payload),
   ledger: (id) => api.get(`/customers/${id}/ledger`),

@@ -88,3 +88,17 @@ export async function getCustomerLedger(req, res, next) {
     next(err);
   }
 }
+
+export async function listUdhaarTransactions(req, res, next) {
+  try {
+    const transactions = await UdhaarTransaction.find({
+      businessId: req.businessId,
+    })
+      .sort({ createdAt: -1 })
+      .limit(1000)
+      .lean();
+    res.json({ transactions });
+  } catch (err) {
+    next(err);
+  }
+}
