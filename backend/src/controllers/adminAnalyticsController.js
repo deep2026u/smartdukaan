@@ -2,6 +2,7 @@ import Shop from '../models/Shop.js';
 import User from '../models/User.js';
 import SubscriptionPayment from '../models/SubscriptionPayment.js';
 import SubscriptionPlan from '../models/SubscriptionPlan.js';
+import { PLANS } from './subscriptionController.js';
 
 function getDateWindow(query) {
   const { range = '30d', from, to } = query;
@@ -62,9 +63,10 @@ export async function getAdminDashboard(req, res, next) {
     ).length;
 
     // Platform subscription revenue strictly from SubscriptionPayment (never Kirana bill sales)
-    const planPriceMap = new Map(
-      plans.map((p) => [String(p.code || '').toLowerCase(), Number(p.monthlyPrice || 0)])
-    );
+    const planPriceMap = new Map([
+      ...PLANS.map((p) => [p.id, p.priceMonthly]),
+      ...plans.map((p) => [String(p.code || '').toLowerCase(), Number(p.monthlyPrice || 0)]),
+    ]);
     const mrr = shops.reduce((sum, s) => {
       if (s.subscriptionStatus !== 'active') return sum;
       return sum + (planPriceMap.get(String(s.plan || '').toLowerCase()) || 0);

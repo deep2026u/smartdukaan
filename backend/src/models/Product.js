@@ -27,6 +27,7 @@ const productSchema = new mongoose.Schema(
 // Fast indexed lookups for 20,000+ products per shop
 productSchema.index({ businessId: 1, barcode: 1 });
 productSchema.index({ businessId: 1, sku: 1 });
+productSchema.index({ businessId: 1, clientId: 1 });
 productSchema.index({ businessId: 1, category: 1 });
 productSchema.index({ businessId: 1, name: 'text', nameHi: 'text' });
 

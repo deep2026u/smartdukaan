@@ -17,13 +17,31 @@ const userSchema = new mongoose.Schema(
     },
     isActive: { type: Boolean, default: true },
     lastLoginAt: { type: Date, default: null },
-    resetOtp: { type: String, default: null },
-    resetOtpExpiresAt: { type: Date, default: null },
+    // Newest rate starting in or before a month applies to it, so a raise never alters the past
+    salaryRates: {
+      type: [
+        {
+          _id: false,
+          from: { type: String, required: true }, // YYYY-MM
+          type: { type: String, enum: ['monthly', 'daily'], required: true },
+          amount: { type: Number, required: true, min: 0 },
+        },
+      ],
+      default: undefined,
+    },
+    salaryVersion: { type: Number, select: false },
+    // Raised on password change so older sign-ins stop working
+    tokenVersion: { type: Number, default: 0 },
+    // Never returned by queries unless asked for explicitly
+    resetOtp: { type: String, default: null, select: false },
+    resetOtpExpiresAt: { type: Date, default: null, select: false },
+    resetOtpAttempts: { type: Number, default: 0, select: false },
   },
   { timestamps: true }
 );
 
 userSchema.index({ businessId: 1, phone: 1 }, { unique: true });
+userSchema.index({ phone: 1 }); // sign-in looks users up by phone alone
 userSchema.index(
   { email: 1 },
   { unique: true, partialFilterExpression: { email: { $type: 'string', $gt: '' } } }

@@ -4,9 +4,7 @@ import AuditLog from '../models/AuditLog.js';
 import { signAdminToken } from '../middleware/auth.js';
 
 export function getClientIp(req) {
-  const fwd = req.headers['x-forwarded-for'];
-  if (typeof fwd === 'string' && fwd.length > 0) return fwd.split(',')[0].trim();
-  return req.socket?.remoteAddress || req.ip || '';
+  return req.ip || req.socket?.remoteAddress || '';
 }
 
 export async function logAdminAction(req, payload) {

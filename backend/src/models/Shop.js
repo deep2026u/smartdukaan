@@ -13,6 +13,9 @@ const shopSchema = new mongoose.Schema(
     upiId: { type: String, default: '' },
     counterPrefix: { type: String, default: 'C1', uppercase: true },
     invoiceSeq: { type: Number, default: 1 },
+    // Last used bill number per year and series, e.g. { 2026: { C1: 41 } }
+    invoiceSeqs: { type: mongoose.Schema.Types.Mixed },
+    invoiceSeqsReady: { type: Boolean, default: false },
     setupCompleted: { type: Boolean, default: false },
     // Invoice & GST preferences (only what owner sets)
     paperSize: { type: String, enum: ['80mm', '58mm'], default: '80mm' },

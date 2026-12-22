@@ -3,6 +3,7 @@ import mongoose from 'mongoose';
 const cashEntrySchema = new mongoose.Schema(
   {
     businessId: { type: String, required: true, index: true },
+    clientTxnId: { type: String },
     type: { type: String, enum: ['in', 'out', 'opening'], required: true },
     category: {
       type: String,
@@ -13,11 +14,17 @@ const cashEntrySchema = new mongoose.Schema(
     note: { type: String, default: '', trim: true },
     counterCode: { type: String, default: 'OWNER' },
     createdBy: { type: String, default: '' },
-    entryDate: { type: String, default: () => new Date().toISOString().slice(0, 10) },
+    entryDate: { type: String, required: true },
   },
   { timestamps: true }
 );
 
 cashEntrySchema.index({ businessId: 1, createdAt: -1 });
+
+// Idempotency: a device retrying after a lost reply must not record this twice
+cashEntrySchema.index(
+  { businessId: 1, clientTxnId: 1 },
+  { unique: true, partialFilterExpression: { clientTxnId: { $type: 'string' } } }
+);
 
 export default mongoose.model('CashEntry', cashEntrySchema);

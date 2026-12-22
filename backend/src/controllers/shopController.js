@@ -1,8 +1,10 @@
 import Shop from '../models/Shop.js';
+import { loadShopWithSeqs } from '../utils/invoiceSeq.js';
+import { cleanPhone } from '../utils/validation.js';
 
 export async function getShopProfile(req, res, next) {
   try {
-    const shop = await Shop.findOne({ businessId: req.businessId });
+    const shop = await loadShopWithSeqs(req.businessId);
     if (!shop) return res.status(404).json({ message: 'Shop not found' });
     res.json({ shop });
   } catch (err) {
@@ -48,8 +50,14 @@ export async function updateShopProfile(req, res, next) {
       }
     }
 
-    if (updates.phone) {
-      updates.phone = String(updates.phone).replace(/\D/g, '').slice(-10);
+    if (updates.name !== undefined && !String(updates.name).trim()) {
+      return res.status(400).json({ message: 'Shop name is required' });
+    }
+    if (updates.phone !== undefined) {
+      updates.phone = cleanPhone(updates.phone);
+      if (!updates.phone) {
+        return res.status(400).json({ message: 'Enter a valid 10-digit shop mobile number' });
+      }
       const dupPhone = await Shop.findOne({
         phone: updates.phone,
         businessId: { $ne: req.businessId },
@@ -62,7 +70,7 @@ export async function updateShopProfile(req, res, next) {
     const shop = await Shop.findOneAndUpdate(
       { businessId: req.businessId },
       { $set: updates },
-      { new: true }
+      { returnDocument: 'after', runValidators: true }
     );
     res.json({ shop });
   } catch (err) {

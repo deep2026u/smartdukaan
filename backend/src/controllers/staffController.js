@@ -2,6 +2,8 @@ import bcrypt from 'bcryptjs';
 import User from '../models/User.js';
 import ActivityLog from '../models/ActivityLog.js';
 
+const PERMISSION_KEYS = ['canBill', 'canManageProducts', 'canViewReports', 'canManageUdhaar'];
+
 export async function listStaff(req, res, next) {
   try {
     const staff = await User.find({ businessId: req.businessId })
@@ -73,7 +75,11 @@ export async function updateStaff(req, res, next) {
       return res.status(400).json({ message: 'You cannot disable your own owner account.' });
     }
 
-    if (req.body.name !== undefined) target.name = String(req.body.name).trim();
+    if (req.body.name !== undefined) {
+      const name = String(req.body.name).trim();
+      if (!name) return res.status(400).json({ message: 'Name is required' });
+      target.name = name;
+    }
     if (req.body.phone !== undefined && target.role !== 'owner') {
       const cleanPhone = String(req.body.phone || '').replace(/\D/g, '').slice(-10);
       if (cleanPhone.length < 10) {
@@ -90,10 +96,22 @@ export async function updateStaff(req, res, next) {
     }
     if (req.body.isActive !== undefined) target.isActive = Boolean(req.body.isActive);
     if (req.body.permissions) {
-      target.permissions = { ...target.permissions?.toObject?.(), ...req.body.permissions };
+      for (const key of PERMISSION_KEYS) {
+        if (req.body.permissions[key] !== undefined) {
+          target.permissions[key] = Boolean(req.body.permissions[key]);
+        }
+      }
     }
-    if (req.body.password && String(req.body.password).length >= 4) {
+    if (req.body.password) {
+      const minLength = target.role === 'owner' ? 6 : 4;
+      if (String(req.body.password).length < minLength) {
+        return res.status(400).json({ message: `Password must be at least ${minLength} characters` });
+      }
       target.passwordHash = await bcrypt.hash(String(req.body.password), 10);
+      // Signs the staff member out everywhere; an owner changing their own stays signed in
+      if (String(target._id) !== String(req.user.userId)) {
+        target.tokenVersion = (target.tokenVersion || 0) + 1;
+      }
     }
 
     await target.save();

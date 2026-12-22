@@ -1,5 +1,6 @@
 {
   "version": 2,
+  "installCommand": "npm install && node src/scripts/checkEnv.js",
   "rewrites": [
     { "source": "/(.*)", "destination": "/api/index.js" }
   ]

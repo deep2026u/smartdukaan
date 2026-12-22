@@ -9,9 +9,9 @@ import { requireAuth, requirePermission } from '../middleware/auth.js';
 
 const router = Router();
 router.use(requireAuth);
-router.get('/suppliers', listSuppliers);
+router.get('/suppliers', requirePermission('canManageProducts'), listSuppliers);
 router.post('/suppliers', requirePermission('canManageProducts'), createSupplier);
-router.get('/movements', listMovements);
+router.get('/movements', requirePermission('canManageProducts'), listMovements);
 router.post('/adjust', requirePermission('canManageProducts'), recordStockMovement);
 
 export default router;

@@ -2,6 +2,9 @@ import SubscriptionPlan from '../models/SubscriptionPlan.js';
 import SubscriptionPayment from '../models/SubscriptionPayment.js';
 import Shop from '../models/Shop.js';
 import { logAdminAction } from './adminAuthController.js';
+import { escapeRegex } from '../utils/validation.js';
+
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 const DEFAULT_PLANS = [
   {
@@ -99,7 +102,7 @@ export async function upsertPlan(req, res, next) {
     const plan = await SubscriptionPlan.findOneAndUpdate(
       { code },
       { $set: data },
-      { upsert: true, new: true }
+      { upsert: true, returnDocument: 'after' }
     );
 
     await logAdminAction(req, {
@@ -166,8 +169,8 @@ export async function listPayments(req, res, next) {
       if (from) filter.createdAt.$gte = new Date(`${from}T00:00:00.000Z`);
       if (to) filter.createdAt.$lte = new Date(`${to}T23:59:59.999Z`);
     }
-    if (search.trim()) {
-      const q = String(search).trim();
+    const q = escapeRegex(search);
+    if (q) {
       filter.$or = [
         { txnId: { $regex: q, $options: 'i' } },
         { shopName: { $regex: q, $options: 'i' } },
@@ -210,6 +213,18 @@ export async function updatePaymentStatus(req, res, next) {
     if (notes) payment.notes = notes;
     if (status === 'refunded') payment.refundedAt = new Date();
     if (status === 'successful' && !payment.paidAt) payment.paidAt = new Date();
+
+    // Confirming the payment is what turns the plan on. Paying early adds to the time left.
+    if (status === 'successful' && prevStatus !== 'successful') {
+      const shop = await Shop.findOne({ businessId: payment.businessId });
+      if (!shop) return res.status(404).json({ message: 'Shop for this payment not found' });
+      const days = payment.billingCycle === 'annual' ? 365 : 30;
+      const from = Math.max(Date.now(), new Date(shop.subscriptionEndsAt || 0).getTime());
+      shop.plan = payment.planCode.toLowerCase();
+      shop.subscriptionEndsAt = new Date(from + days * DAY_MS);
+      if (shop.subscriptionStatus !== 'suspended') shop.subscriptionStatus = 'active';
+      await shop.save();
+    }
     await payment.save();
 
     await logAdminAction(req, {

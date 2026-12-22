@@ -7,6 +7,8 @@ import {
   updateShopStatus,
   listAllUsers,
   updateUserStatus,
+  resetUserPassword,
+  globalSearch,
 } from '../controllers/adminShopController.js';
 import {
   listPlans,
@@ -25,25 +27,17 @@ import {
   updatePlatformSettings,
 } from '../controllers/adminOpsController.js';
 import { requireSuperAdmin } from '../middleware/auth.js';
+import { createAttemptLimiter } from '../utils/attemptLimiter.js';
 
 const router = Router();
 
-// Simple in-memory rate limiter for Super Admin login (max 12 attempts per 15 min per IP)
-const loginAttempts = new Map();
+// Max 12 Super Admin login attempts per 15 minutes per visitor
+const loginAttempts = createAttemptLimiter({ max: 12, windowMs: 15 * 60 * 1000 });
 function rateLimitAdminLogin(req, res, next) {
-  const ip = (req.headers['x-forwarded-for'] || req.socket?.remoteAddress || 'unknown').toString().split(',')[0].trim();
-  const now = Date.now();
-  const windowMs = 15 * 60 * 1000;
-  const entry = loginAttempts.get(ip) || { count: 0, start: now };
-  if (now - entry.start > windowMs) {
-    entry.count = 0;
-    entry.start = now;
-  }
-  entry.count += 1;
-  loginAttempts.set(ip, entry);
-  if (entry.count > 12) {
+  if (loginAttempts.isBlocked(req.ip)) {
     return res.status(429).json({ message: 'Too many login attempts. Please wait 15 minutes.' });
   }
+  loginAttempts.hit(req.ip);
   next();
 }
 
@@ -58,6 +52,9 @@ router.post('/auth/logout', adminLogout);
 // Dashboard analytics (real DB records only)
 router.get('/dashboard', getAdminDashboard);
 
+// Global search across shops, users, and payments
+router.get('/search', globalSearch);
+
 // Shops & Owners/Users
 router.get('/shops', listAllShops);
 router.get('/shops/:businessId', getShopDetails);
@@ -66,6 +63,7 @@ router.post('/shops/:businessId/subscription', assignShopSubscription);
 
 router.get('/users', listAllUsers);
 router.patch('/users/:id/status', updateUserStatus);
+router.post('/users/:id/reset-password', resetUserPassword);
 
 // Plans & Payments
 router.get('/plans', listPlans);

@@ -12,6 +12,7 @@ const invoiceItemSchema = new mongoose.Schema(
     sellingPrice: { type: Number, required: true },
     gstPercent: { type: Number, default: 0 },
     hsnCode: { type: String, default: '' },
+    mrp: { type: Number, default: 0 },
     itemDiscount: { type: Number, default: 0 },
     lineTotal: { type: Number, required: true },
     isManual: { type: Boolean, default: false },
@@ -58,5 +59,6 @@ const invoiceSchema = new mongoose.Schema(
 // Idempotency: prevents duplicate bills when offline devices retry sync
 invoiceSchema.index({ businessId: 1, clientTxnId: 1 }, { unique: true });
 invoiceSchema.index({ businessId: 1, createdAt: -1 });
+invoiceSchema.index({ businessId: 1, updatedAt: 1, _id: 1 });
 
 export default mongoose.model('Invoice', invoiceSchema);

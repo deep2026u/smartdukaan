@@ -4,6 +4,7 @@ import AuditLog from '../models/AuditLog.js';
 import PlatformSetting from '../models/PlatformSetting.js';
 import Shop from '../models/Shop.js';
 import { logAdminAction } from './adminAuthController.js';
+import { escapeRegex } from '../utils/validation.js';
 
 export async function listTickets(req, res, next) {
   try {
@@ -11,8 +12,8 @@ export async function listTickets(req, res, next) {
     const filter = {};
     if (status) filter.status = status;
     if (priority) filter.priority = priority;
-    if (search.trim()) {
-      const q = String(search).trim();
+    const q = escapeRegex(search);
+    if (q) {
       filter.$or = [
         { ticketId: { $regex: q, $options: 'i' } },
         { shopName: { $regex: q, $options: 'i' } },
@@ -77,8 +78,8 @@ export async function createAnnouncement(req, res, next) {
     if (targetType === 'plan' && targetValue) shopFilter.plan = targetValue.toLowerCase();
     if (targetType === 'location' && targetValue) {
       shopFilter.$or = [
-        { stateName: { $regex: targetValue, $options: 'i' } },
-        { city: { $regex: targetValue, $options: 'i' } },
+        { stateName: { $regex: escapeRegex(targetValue), $options: 'i' } },
+        { city: { $regex: escapeRegex(targetValue), $options: 'i' } },
       ];
     }
     if (targetType === 'shops' && targetValue) {
@@ -172,7 +173,7 @@ export async function updatePlatformSettings(req, res, next) {
     const settings = await PlatformSetting.findOneAndUpdate(
       { key: 'default' },
       { $set: updates },
-      { upsert: true, new: true }
+      { upsert: true, returnDocument: 'after', runValidators: true }
     );
 
     await logAdminAction(req, {

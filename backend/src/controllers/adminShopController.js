@@ -1,8 +1,11 @@
+import crypto from 'crypto';
+import bcrypt from 'bcryptjs';
 import Shop from '../models/Shop.js';
 import User from '../models/User.js';
 import SubscriptionPayment from '../models/SubscriptionPayment.js';
 import AuditLog from '../models/AuditLog.js';
 import { logAdminAction } from './adminAuthController.js';
+import { escapeRegex } from '../utils/validation.js';
 
 export async function listAllShops(req, res, next) {
   try {
@@ -21,10 +24,10 @@ export async function listAllShops(req, res, next) {
     const filter = {};
     if (status) filter.subscriptionStatus = status;
     if (plan) filter.plan = plan;
-    if (state) filter.stateName = { $regex: String(state).trim(), $options: 'i' };
-    if (city) filter.city = { $regex: String(city).trim(), $options: 'i' };
-    if (search.trim()) {
-      const q = String(search).trim();
+    if (state) filter.stateName = { $regex: escapeRegex(state), $options: 'i' };
+    if (city) filter.city = { $regex: escapeRegex(city), $options: 'i' };
+    const q = escapeRegex(search);
+    if (q) {
       filter.$or = [
         { name: { $regex: q, $options: 'i' } },
         { phone: { $regex: q, $options: 'i' } },
@@ -148,8 +151,8 @@ export async function listAllUsers(req, res, next) {
     }
     if (status === 'active') filter.isActive = true;
     if (status === 'suspended') filter.isActive = false;
-    if (search.trim()) {
-      const q = String(search).trim();
+    const q = escapeRegex(search);
+    if (q) {
       filter.$or = [
         { name: { $regex: q, $options: 'i' } },
         { phone: { $regex: q, $options: 'i' } },
@@ -214,6 +217,133 @@ export async function updateUserStatus(req, res, next) {
     });
 
     res.json({ user });
+  } catch (err) {
+    next(err);
+  }
+}
+
+/**
+ * Gives a shop user a new temporary password. It is shown once to the Super Admin and
+ * only its hash is stored. This is how owners recover access while there is no SMS OTP.
+ */
+export async function resetUserPassword(req, res, next) {
+  try {
+    const user = await User.findOne({ _id: req.params.id, role: { $in: ['owner', 'cashier'] } });
+    if (!user) return res.status(404).json({ message: 'User not found' });
+
+    // No 0/O or 1/l/I, because this gets read out over the phone
+    const alphabet = 'abcdefghjkmnpqrstuvwxyz23456789';
+    const temporaryPassword = Array.from({ length: 10 }, () => alphabet[crypto.randomInt(alphabet.length)]).join('');
+    user.passwordHash = await bcrypt.hash(temporaryPassword, 10);
+    user.tokenVersion = (user.tokenVersion || 0) + 1;
+    await user.save();
+
+    await logAdminAction(req, {
+      action: 'USER_PASSWORD_RESET',
+      targetType: 'user',
+      targetId: String(user._id),
+      details: `Temporary password issued for ${user.name} (${user.phone})`,
+    });
+    res.json({ temporaryPassword });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function globalSearch(req, res, next) {
+  try {
+    const { q = '', limit = 10 } = req.query;
+    const query = escapeRegex(q);
+    const safeLimit = Math.min(50, Math.max(1, Number(limit) || 10));
+    const results = { shops: [], users: [], payments: [] };
+
+    if (!query) {
+      return res.json(results);
+    }
+
+    const regex = { $regex: query, $options: 'i' };
+
+    // Search shops: name, businessId, phone, email
+    const shops = await Shop.find({
+      $or: [
+        { name: regex },
+        { businessId: regex },
+        { phone: regex },
+        { email: regex },
+      ],
+    })
+      .select('businessId name phone email plan subscriptionStatus city stateName')
+      .limit(safeLimit)
+      .lean();
+
+    results.shops = shops.map((s) => ({
+      type: 'shop',
+      id: s.businessId,
+      title: s.name,
+      subtitle: `Shop ID: ${s.businessId}`,
+      meta: [
+        { label: 'Owner Mobile', value: s.phone },
+        { label: 'Email', value: s.email || '—' },
+        { label: 'Plan', value: s.plan },
+        { label: 'Status', value: s.subscriptionStatus },
+        { label: 'Location', value: [s.city, s.stateName].filter(Boolean).join(', ') || '—' },
+      ],
+      link: `/super-admin/shops/${s.businessId}`,
+    }));
+
+    // Search users (owners & cashiers): name, phone, email
+    const users = await User.find({
+      role: { $in: ['owner', 'cashier'] },
+      $or: [{ name: regex }, { phone: regex }, { email: regex }],
+    })
+      .select('name phone email role businessId isActive')
+      .limit(safeLimit)
+      .lean();
+
+    const uBizIds = [...new Set(users.map((u) => u.businessId))];
+    const uShops = await Shop.find({ businessId: { $in: uBizIds } })
+      .select('businessId name')
+      .lean();
+    const uShopMap = new Map(uShops.map((s) => [s.businessId, s.name]));
+
+    results.users = users.map((u) => ({
+      type: 'user',
+      id: String(u._id),
+      title: u.name,
+      subtitle: `${u.role === 'owner' ? 'Owner' : 'Cashier'} • ${uShopMap.get(u.businessId) || 'Platform'}`,
+      meta: [
+        { label: 'Mobile', value: u.phone },
+        { label: 'Email', value: u.email || '—' },
+        { label: 'Shop', value: uShopMap.get(u.businessId) || '—' },
+        { label: 'Status', value: u.isActive ? 'Active' : 'Suspended' },
+      ],
+      link: u.role === 'owner' ? `/super-admin/users` : `/super-admin/users`,
+    }));
+
+    // Search payments: txnId, shopName, ownerName
+    const payments = await SubscriptionPayment.find({
+      $or: [{ txnId: regex }, { shopName: regex }, { ownerName: regex }],
+    })
+      .select('txnId shopName ownerName planCode amount status createdAt businessId')
+      .sort({ createdAt: -1 })
+      .limit(safeLimit)
+      .lean();
+
+    results.payments = payments.map((p) => ({
+      type: 'payment',
+      id: String(p._id),
+      title: p.txnId,
+      subtitle: `${p.shopName} • ${p.ownerName}`,
+      meta: [
+        { label: 'Plan', value: p.planCode },
+        { label: 'Amount', value: `₹${Number(p.amount).toLocaleString('en-IN')}` },
+        { label: 'Status', value: p.status },
+        { label: 'Date', value: new Date(p.createdAt).toLocaleDateString('en-IN') },
+      ],
+      link: `/super-admin/payments`,
+    }));
+
+    res.json(results);
   } catch (err) {
     next(err);
   }

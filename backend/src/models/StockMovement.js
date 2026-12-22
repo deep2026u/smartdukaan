@@ -3,6 +3,7 @@ import mongoose from 'mongoose';
 const stockMovementSchema = new mongoose.Schema(
   {
     businessId: { type: String, required: true, index: true },
+    clientTxnId: { type: String },
     productId: { type: String, required: true },
     productName: { type: String, required: true },
     type: {
@@ -24,5 +25,11 @@ const stockMovementSchema = new mongoose.Schema(
 
 stockMovementSchema.index({ businessId: 1, createdAt: -1 });
 stockMovementSchema.index({ businessId: 1, expiryDate: 1 });
+
+// Idempotency: a device retrying after a lost reply must not record this twice
+stockMovementSchema.index(
+  { businessId: 1, clientTxnId: 1 },
+  { unique: true, partialFilterExpression: { clientTxnId: { $type: 'string' } } }
+);
 
 export default mongoose.model('StockMovement', stockMovementSchema);
