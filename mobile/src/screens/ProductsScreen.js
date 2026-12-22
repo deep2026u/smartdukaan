@@ -1,333 +1,360 @@
 import React, { useMemo, useState } from 'react';
-import {
-  View,
-  Text,
-  TextInput,
-  TouchableOpacity,
-  FlatList,
-  ScrollView,
-  Modal,
-  Image,
-  Alert,
-  StyleSheet,
-  KeyboardAvoidingView,
-  Platform,
-} from 'react-native';
+import { FlatList, Image, RefreshControl, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { Search, Plus, X, Layers, Edit3, Trash2, AlertTriangle } from 'lucide-react-native';
-import { useAppStore } from '../store/useAppStore';
-import { formatINR } from '../utils/formatters';
+import { AlertTriangle, Edit3, Layers, Plus, ScanBarcode, Search, Trash2 } from 'lucide-react-native';
 import BulkAddModal from '../components/BulkAddModal';
+import ScannerModal from '../components/ScannerModal';
+import Sheet from '../components/Sheet';
+import TextInput from '../components/TextInput';
+import { Button, Chips, Field } from '../components/ui';
+import { useAppStore } from '../store/useAppStore';
+import { isOwnerUser } from '../utils/access';
+import { PRODUCT_CATEGORIES } from '../utils/demoData';
+import { Alert } from '../utils/dialogs';
+import { formatINR, toNumber } from '../utils/formatters';
+import { barcodeVariants, gstOptions, isLow } from '../utils/products';
+import { useOneTap } from '../utils/useOneTap';
+import { useRefresh } from '../utils/useRefresh';
 
-const GST_RATES = [0, 5, 12, 18];
+const CATEGORIES = PRODUCT_CATEGORIES.filter((c) => c.id !== 'all');
+const EMPTY_FORM = {
+  name: '',
+  sellingPrice: '',
+  stock: '',
+  purchasePrice: '',
+  mrp: '',
+  lowStockThreshold: '10',
+  barcode: '',
+  imageUrl: '',
+  category: '',
+  gstPercent: 0,
+  isLoose: false,
+};
 
 export default function ProductsScreen() {
+  const isOwner = isOwnerUser(useAppStore((s) => s.user));
   const products = useAppStore((s) => s.products);
   const saveProduct = useAppStore((s) => s.saveProduct);
   const deleteProduct = useAppStore((s) => s.deleteProduct);
+  const refresh = useRefresh();
 
   const [search, setSearch] = useState('');
   const [lowOnly, setLowOnly] = useState(false);
-  const [modalOpen, setModalOpen] = useState(false);
   const [bulkOpen, setBulkOpen] = useState(false);
+  const [scanFor, setScanFor] = useState(null); // null | 'form' | 'search'
+  const [formOpen, setFormOpen] = useState(false);
+  const [editing, setEditing] = useState(null);
+  const [form, setForm] = useState(EMPTY_FORM);
+  const patch = (values) => setForm((f) => ({ ...f, ...values }));
 
-  const [editingProd, setEditingProd] = useState(null);
-  const [name, setName] = useState('');
-  const [barcode, setBarcode] = useState('');
-  const [imageUrl, setImageUrl] = useState('');
-  const [price, setPrice] = useState('');
-  const [purchasePrice, setPurchasePrice] = useState('');
-  const [mrp, setMrp] = useState('');
-  const [gstPercent, setGstPercent] = useState(0);
-  const [stock, setStock] = useState('20');
-  const [isLoose, setIsLoose] = useState(false);
+  const lowCount = useMemo(() => products.filter(isLow).length, [products]);
 
-  const lowCount = useMemo(
-    () => products.filter((p) => Number(p.stock || 0) <= Number(p.lowStockThreshold || 10)).length,
-    [products]
-  );
-
-  const filtered = useMemo(() => {
+  const shown = useMemo(() => {
     const q = search.trim().toLowerCase();
     return products.filter((p) => {
-      if (lowOnly && Number(p.stock || 0) > Number(p.lowStockThreshold || 10)) return false;
-      if (!q) return true;
-      return (
-        p.name?.toLowerCase().includes(q) ||
-        p.sku?.toLowerCase().includes(q) ||
-        p.barcode?.toLowerCase().includes(q)
-      );
+      if (lowOnly && !isLow(p)) return false;
+      return !q || [p.name, p.nameHi, p.sku, p.barcode].some((text) => String(text || '').toLowerCase().includes(q));
     });
   }, [products, search, lowOnly]);
 
-  function openAddModal() {
-    setEditingProd(null);
-    setName('');
-    setBarcode('');
-    setImageUrl('');
-    setPrice('');
-    setPurchasePrice('');
-    setMrp('');
-    setGstPercent(0);
-    setStock('20');
-    setIsLoose(false);
-    setModalOpen(true);
+  function openForm(product) {
+    setEditing(product || null);
+    setForm(
+      product
+        ? {
+            name: product.name || '',
+            sellingPrice: String(product.sellingPrice ?? ''),
+            stock: String(product.stock ?? 0),
+            purchasePrice: product.purchasePrice ? String(product.purchasePrice) : '',
+            mrp: product.mrp ? String(product.mrp) : '',
+            lowStockThreshold: String(product.lowStockThreshold ?? 10),
+            barcode: product.barcode || '',
+            imageUrl: product.imageUrl || '',
+            category: product.category || '',
+            gstPercent: Number(product.gstPercent || 0),
+            isLoose: Boolean(product.isLoose),
+          }
+        : EMPTY_FORM
+    );
+    setFormOpen(true);
   }
 
-  function openEditModal(item) {
-    setEditingProd(item);
-    setName(item.name || '');
-    setBarcode(item.barcode || '');
-    setImageUrl(item.imageUrl || '');
-    setPrice(String(item.sellingPrice ?? ''));
-    setPurchasePrice(item.purchasePrice ? String(item.purchasePrice) : '');
-    setMrp(item.mrp ? String(item.mrp) : '');
-    setGstPercent(Number(item.gstPercent || 0));
-    setStock(String(item.stock ?? 0));
-    setIsLoose(Boolean(item.isLoose));
-    setModalOpen(true);
-  }
-
-  function confirmDelete(item) {
-    Alert.alert('Delete Product?', `Remove "${item.name}" from your catalog?`, [
+  function confirmDelete(product) {
+    Alert.alert('Delete Product?', `"${product.name}" will be removed from your products. Old bills stay as they are.`, [
       { text: 'Cancel', style: 'cancel' },
-      {
-        text: 'Delete',
-        style: 'destructive',
-        onPress: () => deleteProduct(item),
-      },
+      { text: 'Delete', style: 'destructive', onPress: () => deleteProduct(product) },
     ]);
   }
 
-  async function handleSave() {
-    const sellNum = Number(price);
-    if (!name.trim() || !sellNum || sellNum <= 0) {
-      Alert.alert('Required', 'Enter Product Name and valid Selling Price.');
-      return;
+  async function save(product) {
+    try {
+      await saveProduct(product);
+      setFormOpen(false);
+    } catch (err) {
+      Alert.alert('Product Not Saved', `Please try again. (${err.message})`);
+    }
+  }
+
+  const handleSave = useOneTap(async () => {
+    const amounts = {
+      sellingPrice: toNumber(form.sellingPrice),
+      stock: toNumber(form.stock),
+      purchasePrice: toNumber(form.purchasePrice),
+      mrp: toNumber(form.mrp),
+      lowStockThreshold: toNumber(form.lowStockThreshold),
+    };
+    if (!form.name.trim()) return Alert.alert('Product Name Needed', 'Enter the name of the product.');
+    if (!(amounts.sellingPrice > 0)) return Alert.alert('Selling Price Needed', 'Enter a price more than 0.');
+    if (form.stock.trim() === '') return Alert.alert('Stock Needed', 'Enter how much you have now. Enter 0 if none.');
+    if (Object.values(amounts).some((n) => !(n >= 0 && Number.isFinite(n)))) {
+      return Alert.alert('Check the Numbers', 'Prices and stock must be numbers, 0 or more.');
     }
 
-    await saveProduct({
-      ...(editingProd || {}),
-      id: editingProd?.id || `prod-${Date.now()}`,
-      name: name.trim(),
-      nameHi: editingProd?.nameHi || name.trim(),
-      sku: editingProd?.sku || `SKU-${Date.now().toString().slice(-4)}`,
-      barcode:
-        barcode.trim() ||
-        editingProd?.barcode ||
-        `${Math.floor(8900000000000 + Math.random() * 999999999)}`,
-      category: editingProd?.category || (isLoose ? 'loose' : 'staples'),
-      purchasePrice:
-        purchasePrice !== '' ? Number(purchasePrice) : Math.round(sellNum * 0.85),
-      sellingPrice: sellNum,
-      mrp: mrp !== '' ? Number(mrp) : sellNum,
-      gstPercent: Number(gstPercent || 0),
-      stock: Number(stock) || 0,
-      lowStockThreshold: editingProd?.lowStockThreshold ?? 10,
-      unit: isLoose ? 'kg' : editingProd?.unit && editingProd.unit !== 'kg' ? editingProd.unit : 'packet',
-      isLoose,
-      emoji: isLoose ? '⚖️' : '📦',
-      imageUrl: imageUrl.trim(),
-    });
-    setModalOpen(false);
+    // The latest copy: bills may have sold some while this form was open
+    const current = editing ? products.find((p) => p.id === editing.id) || editing : null;
+    const stockUntouched = current && form.stock === String(editing.stock ?? 0);
+    const typeChanged = !current || Boolean(current.isLoose) !== form.isLoose;
+    const id = current?.id || `prod-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const product = {
+      ...(current || {}),
+      id,
+      name: form.name.trim(),
+      nameHi: current?.nameHi || '',
+      sku: current?.sku || `SKU-${String(Date.now()).slice(-8)}`,
+      barcode: form.barcode.trim(),
+      category: form.category || (form.isLoose ? 'loose' : 'staples'),
+      ...amounts,
+      stock: stockUntouched ? Number(current.stock || 0) : amounts.stock,
+      mrp: amounts.mrp || amounts.sellingPrice,
+      gstPercent: form.gstPercent,
+      unit: typeChanged ? (form.isLoose ? 'kg' : 'packet') : current.unit,
+      isLoose: form.isLoose,
+      emoji: typeChanged ? (form.isLoose ? '⚖️' : '📦') : current.emoji,
+      imageUrl: form.imageUrl.trim(),
+    };
+
+    const codes = product.barcode ? barcodeVariants(product.barcode) : [];
+    const twin = products.find((p) => p.id !== id && p.barcode && codes.includes(p.barcode));
+    if (!twin) return save(product);
+    return Alert.alert(
+      'Barcode Already Used',
+      `"${twin.name}" has the same barcode, so scanning it may add the wrong product to a bill.`,
+      [
+        { text: 'Go Back', style: 'cancel' },
+        { text: 'Save Anyway', onPress: () => save(product) },
+      ]
+    );
+  });
+
+  function handleScan(code) {
+    if (scanFor === 'form') patch({ barcode: code });
+    else setSearch(products.find((p) => barcodeVariants(code).includes(p.barcode))?.barcode || code);
   }
+
+  function renderProduct({ item: p }) {
+    return (
+      <TouchableOpacity style={styles.card} onPress={() => openForm(p)}>
+        {p.imageUrl ? (
+          <Image source={{ uri: p.imageUrl }} style={styles.picture} />
+        ) : (
+          <View style={styles.picture}>
+            <Text style={{ fontSize: 20 }}>{p.emoji || '📦'}</Text>
+          </View>
+        )}
+        <View style={{ flex: 1 }}>
+          <Text style={styles.name} numberOfLines={2}>
+            {p.name}
+          </Text>
+          {p.barcode || p.sku ? (
+            <Text style={styles.small} numberOfLines={1}>
+              {p.barcode || p.sku}
+            </Text>
+          ) : null}
+          <View style={styles.priceRow}>
+            <Text style={styles.price}>
+              {formatINR(p.sellingPrice)}
+              {p.isLoose ? '/kg' : ''}
+            </Text>
+            <Text style={[styles.stock, isLow(p) && styles.stockLow]}>
+              {p.stock ?? 0} {p.unit}
+            </Text>
+          </View>
+        </View>
+        <Edit3 color="#0d9488" size={18} />
+        <TouchableOpacity
+          onPress={() => confirmDelete(p)}
+          style={styles.deleteBtn}
+          accessibilityLabel={`Delete ${p.name}`}
+        >
+          <Trash2 color="#dc2626" size={17} />
+        </TouchableOpacity>
+      </TouchableOpacity>
+    );
+  }
+
+  const scanner = (
+    <ScannerModal visible={Boolean(scanFor)} onClose={() => setScanFor(null)} onScan={handleScan} />
+  );
 
   return (
     <SafeAreaView style={styles.safe} edges={['top']}>
       <View style={styles.header}>
-        <View>
+        <View style={{ flex: 1 }}>
           <Text style={styles.title}>Products ({products.length})</Text>
-          <Text style={styles.sub}>Tap edit or delete to manage catalog</Text>
+          <Text style={styles.small}>Tap a product to change it</Text>
         </View>
-        <View style={{ flexDirection: 'row', gap: 8 }}>
-          <TouchableOpacity style={styles.bulkBtn} onPress={() => setBulkOpen(true)}>
-            <Layers color="#0f766e" size={16} />
-            <Text style={styles.bulkBtnText}>Bulk</Text>
-          </TouchableOpacity>
-          <TouchableOpacity style={styles.addBtn} onPress={openAddModal}>
-            <Plus color="#fff" size={16} />
-            <Text style={styles.addBtnText}>Add</Text>
-          </TouchableOpacity>
-        </View>
+        <TouchableOpacity style={styles.bulkBtn} onPress={() => setBulkOpen(true)}>
+          <Layers color="#0f766e" size={16} />
+          <Text style={styles.bulkText}>Add Many</Text>
+        </TouchableOpacity>
+        <TouchableOpacity style={styles.addBtn} onPress={() => openForm(null)}>
+          <Plus color="#fff" size={16} />
+          <Text style={styles.addText}>Add</Text>
+        </TouchableOpacity>
       </View>
 
       <View style={styles.filterRow}>
         <View style={styles.searchBox}>
-          <Search color="#94a3b8" size={18} />
+          <Search color="#64748b" size={18} />
           <TextInput
             value={search}
             onChangeText={setSearch}
-            placeholder="Search name, SKU or barcode..."
-            style={{ flex: 1, fontSize: 14 }}
+            placeholder="Search name or barcode..."
+            style={{ flex: 1, minWidth: 0, fontSize: 14 }}
           />
+          <TouchableOpacity onPress={() => setScanFor('search')} hitSlop={8} accessibilityLabel="Scan to search">
+            <ScanBarcode color="#0d9488" size={20} />
+          </TouchableOpacity>
         </View>
         <TouchableOpacity
           onPress={() => setLowOnly((v) => !v)}
-          style={[styles.lowFilterBtn, lowOnly && styles.lowFilterBtnActive]}
+          style={[styles.lowBtn, lowOnly && { backgroundColor: '#b45309', borderColor: '#b45309' }]}
         >
-          <AlertTriangle color={lowOnly ? '#fff' : '#d97706'} size={15} />
-          <Text style={[styles.lowFilterText, lowOnly && { color: '#fff' }]}>
-            Low ({lowCount})
-          </Text>
+          <AlertTriangle color={lowOnly ? '#fff' : '#b45309'} size={15} />
+          <Text style={[styles.lowText, lowOnly && { color: '#fff' }]}>Low ({lowCount})</Text>
         </TouchableOpacity>
       </View>
 
       <FlatList
-        data={filtered}
-        keyExtractor={(i) => i.id}
+        data={shown}
+        keyExtractor={(p) => p.id}
+        renderItem={renderProduct}
+        keyboardShouldPersistTaps="handled"
+        refreshControl={<RefreshControl {...refresh} />}
         contentContainerStyle={{ padding: 14, gap: 10 }}
         ListEmptyComponent={
-          <Text style={styles.empty}>No products match your search.</Text>
+          <Text style={styles.empty}>
+            {products.length === 0
+              ? 'No products yet. Tap Add to enter your first one.'
+              : lowOnly && !search
+                ? 'Every product has enough stock.'
+                : 'No products match your search.'}
+          </Text>
         }
-        renderItem={({ item }) => {
-          const isLow = Number(item.stock || 0) <= Number(item.lowStockThreshold || 10);
-          return (
-            <View style={styles.card}>
-              {item.imageUrl ? (
-                <Image
-                  source={{ uri: item.imageUrl }}
-                  style={{ width: 44, height: 44, borderRadius: 12, marginRight: 10, backgroundColor: '#f1f5f9' }}
-                />
-              ) : (
-                <View style={styles.emojiBox}>
-                  <Text style={{ fontSize: 20 }}>{item.emoji || '📦'}</Text>
-                </View>
-              )}
-              <View style={{ flex: 1 }}>
-                <Text style={styles.prodName} numberOfLines={1}>
-                  {item.name}
-                </Text>
-                <Text style={styles.prodMeta} numberOfLines={1}>
-                  {item.sku} • {item.barcode}
-                </Text>
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 4 }}>
-                  <Text style={styles.price}>
-                    {formatINR(item.sellingPrice)}
-                    {item.isLoose ? '/kg' : ''}
-                  </Text>
-                  <Text
-                    style={[
-                      styles.stockBadge,
-                      isLow ? styles.stockLow : styles.stockOk,
-                    ]}
-                  >
-                    {item.stock} {item.unit}
-                  </Text>
-                </View>
-              </View>
-              <View style={{ flexDirection: 'row', gap: 6, marginLeft: 6 }}>
-                <TouchableOpacity onPress={() => openEditModal(item)} style={styles.editIconBtn}>
-                  <Edit3 color="#0d9488" size={16} />
-                </TouchableOpacity>
-                <TouchableOpacity onPress={() => confirmDelete(item)} style={styles.delIconBtn}>
-                  <Trash2 color="#ef4444" size={16} />
-                </TouchableOpacity>
-              </View>
-            </View>
-          );
-        }}
       />
 
-      <Modal visible={modalOpen} transparent animationType="slide">
-        <KeyboardAvoidingView
-          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-          style={styles.backdrop}
-        >
-          <View style={styles.modalCard}>
-            <View style={styles.modalHeader}>
-              <Text style={styles.modalTitle}>
-                {editingProd ? 'Edit Product' : 'Add New Product'}
-              </Text>
-              <TouchableOpacity onPress={() => setModalOpen(false)}>
-                <X color="#64748b" size={22} />
-              </TouchableOpacity>
-            </View>
-
-            <ScrollView style={{ maxHeight: 460 }} showsVerticalScrollIndicator={false}>
-              <TextInput
-                value={name}
-                onChangeText={setName}
-                placeholder="Product Name *"
-                style={styles.input}
-              />
-              <View style={{ flexDirection: 'row', gap: 10 }}>
-                <TextInput
-                  value={price}
-                  onChangeText={setPrice}
-                  keyboardType="numeric"
-                  placeholder="Selling ₹ *"
-                  style={[styles.input, { flex: 1 }]}
-                />
-                <TextInput
-                  value={stock}
-                  onChangeText={setStock}
-                  keyboardType="numeric"
-                  placeholder="Stock Qty"
-                  style={[styles.input, { flex: 1 }]}
-                />
-              </View>
-              <View style={{ flexDirection: 'row', gap: 10 }}>
-                <TextInput
-                  value={purchasePrice}
-                  onChangeText={setPurchasePrice}
-                  keyboardType="numeric"
-                  placeholder="Purchase ₹ (opt.)"
-                  style={[styles.input, { flex: 1 }]}
-                />
-                <TextInput
-                  value={mrp}
-                  onChangeText={setMrp}
-                  keyboardType="numeric"
-                  placeholder="MRP ₹ (opt.)"
-                  style={[styles.input, { flex: 1 }]}
-                />
-              </View>
-              <TextInput
-                value={barcode}
-                onChangeText={setBarcode}
-                placeholder="Barcode (optional)"
-                style={styles.input}
-              />
-              <TextInput
-                value={imageUrl}
-                onChangeText={setImageUrl}
-                placeholder="Image URL (optional)"
-                style={styles.input}
-              />
-
-              <View style={styles.gstRow}>
-                <Text style={{ fontSize: 12, fontWeight: '700', color: '#475569' }}>GST %:</Text>
-                {GST_RATES.map((g) => (
-                  <TouchableOpacity
-                    key={g}
-                    onPress={() => setGstPercent(g)}
-                    style={[styles.gstChip, gstPercent === g && styles.gstChipActive]}
-                  >
-                    <Text style={[styles.gstText, gstPercent === g && { color: '#fff' }]}>
-                      {g}%
-                    </Text>
-                  </TouchableOpacity>
-                ))}
-              </View>
-
-              <TouchableOpacity
-                onPress={() => setIsLoose((v) => !v)}
-                style={[styles.toggleBtn, isLoose && styles.toggleActive]}
-              >
-                <Text style={{ fontWeight: '700', color: isLoose ? '#0f766e' : '#475569' }}>
-                  {isLoose ? '✓ Loose Weight Item (per kg)' : 'Packed Item (tap to switch to Loose)'}
-                </Text>
-              </TouchableOpacity>
-            </ScrollView>
-
-            <TouchableOpacity style={styles.primaryBtn} onPress={handleSave}>
-              <Text style={{ color: '#fff', fontWeight: '800', fontSize: 15 }}>
-                {editingProd ? 'Update Product' : 'Save Product'}
-              </Text>
+      <Sheet
+        visible={formOpen}
+        title={editing ? 'Edit Product' : 'Add New Product'}
+        onClose={() => setFormOpen(false)}
+        footer={<Button title={editing ? 'Save Changes' : 'Save Product'} onPress={handleSave} />}
+      >
+        <Field
+          label="Product name *"
+          value={form.name}
+          onChangeText={(name) => patch({ name })}
+          placeholder="Product Name *"
+        />
+        <Field label="How it is sold">
+          <Chips
+            options={[
+              { id: false, label: 'Packed (by piece)' },
+              { id: true, label: 'Loose (by kg)' },
+            ]}
+            value={form.isLoose}
+            onChange={(isLoose) => patch({ isLoose })}
+          />
+        </Field>
+        <View style={styles.two}>
+          <Field
+            style={{ flex: 1 }}
+            label={form.isLoose ? 'Selling price per kg (₹) *' : 'Selling price (₹) *'}
+            value={form.sellingPrice}
+            onChangeText={(sellingPrice) => patch({ sellingPrice })}
+            keyboardType="numeric"
+            placeholder="Selling ₹ *"
+          />
+          <Field
+            style={{ flex: 1 }}
+            label={form.isLoose ? 'Stock now (kg) *' : 'Stock now *'}
+            value={form.stock}
+            onChangeText={(stock) => patch({ stock })}
+            keyboardType="numeric"
+            placeholder="Stock Qty"
+          />
+        </View>
+        <View style={styles.two}>
+          {isOwner && (
+            <Field
+              style={{ flex: 1 }}
+              label="Purchase price (₹)"
+              value={form.purchasePrice}
+              onChangeText={(purchasePrice) => patch({ purchasePrice })}
+              keyboardType="numeric"
+              placeholder="For correct profit"
+            />
+          )}
+          <Field
+            style={{ flex: 1 }}
+            label="MRP (₹)"
+            value={form.mrp}
+            onChangeText={(mrp) => patch({ mrp })}
+            keyboardType="numeric"
+            placeholder="Optional"
+          />
+        </View>
+        <Field label="Barcode">
+          <View style={styles.two}>
+            <TextInput
+              value={form.barcode}
+              onChangeText={(barcode) => patch({ barcode })}
+              placeholder="Barcode (optional)"
+              style={styles.input}
+            />
+            <TouchableOpacity style={styles.scanBtn} onPress={() => setScanFor('form')}>
+              <ScanBarcode color="#fff" size={18} />
+              <Text style={styles.addText}>Scan</Text>
             </TouchableOpacity>
           </View>
-        </KeyboardAvoidingView>
-      </Modal>
+        </Field>
+        <Field label="Category">
+          <Chips scroll options={CATEGORIES} value={form.category} onChange={(category) => patch({ category })} />
+        </Field>
+        <Field label="GST">
+          <Chips
+            options={gstOptions(editing?.gstPercent).map((g) => ({ id: g, label: `${g}%` }))}
+            value={form.gstPercent}
+            onChange={(gstPercent) => patch({ gstPercent })}
+          />
+        </Field>
+        <Field
+          label="Warn me when stock falls to"
+          value={form.lowStockThreshold}
+          onChangeText={(lowStockThreshold) => patch({ lowStockThreshold })}
+          keyboardType="numeric"
+          placeholder="10"
+        />
+        <Field
+          label="Picture link"
+          value={form.imageUrl}
+          onChangeText={(imageUrl) => patch({ imageUrl })}
+          autoCapitalize="none"
+          placeholder="Optional"
+        />
+        {/* Inside the form, so that it opens on top of it */}
+        {formOpen && scanner}
+      </Sheet>
+      {!formOpen && scanner}
 
       <BulkAddModal visible={bulkOpen} onClose={() => setBulkOpen(false)} />
     </SafeAreaView>
@@ -336,39 +363,108 @@ export default function ProductsScreen() {
 
 const styles = StyleSheet.create({
   safe: { flex: 1, backgroundColor: '#f8fafc' },
-  header: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', padding: 16 },
-  title: { fontSize: 20, fontWeight: '800', color: '#0f172a' },
-  sub: { fontSize: 11, color: '#64748b', marginTop: 2 },
-  bulkBtn: { flexDirection: 'row', alignItems: 'center', gap: 5, backgroundColor: '#f0fdfa', borderWidth: 1, borderColor: '#99f6e4', paddingHorizontal: 12, paddingVertical: 8, borderRadius: 12 },
-  bulkBtnText: { color: '#0f766e', fontWeight: '700', fontSize: 13 },
-  addBtn: { flexDirection: 'row', alignItems: 'center', gap: 4, backgroundColor: '#0d9488', paddingHorizontal: 14, paddingVertical: 8, borderRadius: 12 },
-  addBtnText: { color: '#fff', fontWeight: '700', fontSize: 13 },
+  header: { flexDirection: 'row', alignItems: 'center', gap: 8, padding: 14 },
+  title: { fontSize: 19, fontWeight: '800', color: '#0f172a' },
+  small: { fontSize: 12, color: '#64748b', marginTop: 1 },
+  bulkBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: '#f0fdfa',
+    borderWidth: 1,
+    borderColor: '#99f6e4',
+    paddingHorizontal: 11,
+    paddingVertical: 10,
+    borderRadius: 12,
+  },
+  bulkText: { color: '#0f766e', fontWeight: '800', fontSize: 13 },
+  addBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: '#0d9488',
+    paddingHorizontal: 13,
+    paddingVertical: 11,
+    borderRadius: 12,
+  },
+  addText: { color: '#fff', fontWeight: '800', fontSize: 13 },
   filterRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 14 },
-  searchBox: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 8, backgroundColor: '#fff', paddingHorizontal: 12, height: 44, borderRadius: 14, borderWidth: 1, borderColor: '#e2e8f0' },
-  lowFilterBtn: { flexDirection: 'row', alignItems: 'center', gap: 4, height: 44, paddingHorizontal: 12, borderRadius: 14, backgroundColor: '#fffbeb', borderWidth: 1, borderColor: '#fde68a' },
-  lowFilterBtnActive: { backgroundColor: '#d97706', borderColor: '#d97706' },
-  lowFilterText: { fontSize: 12, fontWeight: '800', color: '#b45309' },
-  card: { flexDirection: 'row', alignItems: 'center', backgroundColor: '#fff', padding: 12, borderRadius: 16, borderWidth: 1, borderColor: '#e2e8f0' },
-  emojiBox: { width: 44, height: 44, borderRadius: 12, backgroundColor: '#f1f5f9', alignItems: 'center', justifyContent: 'center', marginRight: 10 },
-  prodName: { fontSize: 14, fontWeight: '800', color: '#0f172a' },
-  prodMeta: { fontSize: 11, color: '#94a3b8', marginTop: 1 },
-  price: { fontSize: 14, fontWeight: '800', color: '#0d9488' },
-  stockBadge: { fontSize: 11, fontWeight: '700', paddingHorizontal: 7, paddingVertical: 2, borderRadius: 6 },
-  stockOk: { backgroundColor: '#f1f5f9', color: '#475569' },
-  stockLow: { backgroundColor: '#fef3c7', color: '#b45309' },
-  editIconBtn: { padding: 8, borderRadius: 10, backgroundColor: '#f0fdfa' },
-  delIconBtn: { padding: 8, borderRadius: 10, backgroundColor: '#fef2f2' },
-  empty: { textAlign: 'center', color: '#94a3b8', paddingVertical: 30 },
-  backdrop: { flex: 1, backgroundColor: 'rgba(15,23,42,0.6)', justifyContent: 'flex-end' },
-  modalCard: { backgroundColor: '#fff', borderTopLeftRadius: 24, borderTopRightRadius: 24, padding: 20 },
-  modalHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 },
-  modalTitle: { fontSize: 17, fontWeight: '800', color: '#0f172a' },
-  input: { backgroundColor: '#f8fafc', borderWidth: 1, borderColor: '#e2e8f0', borderRadius: 12, paddingHorizontal: 12, paddingVertical: 10, fontSize: 14, marginBottom: 10 },
-  gstRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 12 },
-  gstChip: { paddingHorizontal: 12, paddingVertical: 6, borderRadius: 8, backgroundColor: '#f1f5f9' },
-  gstChipActive: { backgroundColor: '#0d9488' },
-  gstText: { fontSize: 12, fontWeight: '700', color: '#475569' },
-  toggleBtn: { padding: 12, borderRadius: 12, borderWidth: 1, borderColor: '#e2e8f0', backgroundColor: '#f8fafc', marginBottom: 14 },
-  toggleActive: { borderColor: '#0d9488', backgroundColor: '#f0fdfa' },
-  primaryBtn: { backgroundColor: '#0d9488', borderRadius: 14, paddingVertical: 14, alignItems: 'center', marginTop: 4 },
+  searchBox: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: '#fff',
+    paddingHorizontal: 12,
+    height: 46,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: '#cbd5e1',
+  },
+  lowBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    height: 46,
+    paddingHorizontal: 11,
+    borderRadius: 14,
+    backgroundColor: '#fffbeb',
+    borderWidth: 1,
+    borderColor: '#fde68a',
+  },
+  lowText: { fontSize: 12, fontWeight: '800', color: '#b45309' },
+  card: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    backgroundColor: '#fff',
+    padding: 12,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: '#e2e8f0',
+  },
+  picture: {
+    width: 44,
+    height: 44,
+    borderRadius: 12,
+    backgroundColor: '#f1f5f9',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  name: { fontSize: 14, fontWeight: '800', color: '#0f172a' },
+  priceRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 4 },
+  price: { fontSize: 15, fontWeight: '800', color: '#0f766e' },
+  stock: {
+    fontSize: 12,
+    fontWeight: '700',
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 6,
+    overflow: 'hidden',
+    backgroundColor: '#f1f5f9',
+    color: '#475569',
+  },
+  stockLow: { backgroundColor: '#fef3c7', color: '#92400e' },
+  deleteBtn: { padding: 10, borderRadius: 10, backgroundColor: '#fef2f2' },
+  empty: { textAlign: 'center', color: '#64748b', paddingVertical: 30 },
+  two: { flexDirection: 'row', gap: 10 },
+  input: {
+    flex: 1,
+    minWidth: 0,
+    backgroundColor: '#f8fafc',
+    borderWidth: 1,
+    borderColor: '#cbd5e1',
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    fontSize: 15,
+  },
+  scanBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: '#0d9488',
+    borderRadius: 12,
+    paddingHorizontal: 14,
+  },
 });

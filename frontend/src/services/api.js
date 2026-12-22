@@ -15,6 +15,25 @@ api.interceptors.request.use((config) => {
   return config;
 });
 
+// A session the server no longer accepts ends here; App.jsx signs out and explains why.
+// Unsynced bills stay on the device and upload after the next sign-in.
+api.interceptors.response.use(
+  (res) => res,
+  (err) => {
+    const { status, data } = err.response || {};
+    const sentToken = String(err.config?.headers?.Authorization || '').slice(7);
+    const ended = status === 401 || (status === 403 && String(data?.code || '').startsWith('SHOP_'));
+    if (ended && sentToken && sentToken === localStorage.getItem('sd_token')) {
+      window.dispatchEvent(
+        new CustomEvent('sd:session-ended', {
+          detail: data?.message || 'Your session has expired. Please sign in again.',
+        })
+      );
+    }
+    return Promise.reject(err);
+  }
+);
+
 export const authApi = {
   register: (payload) => api.post('/auth/register', payload),
   login: (payload) => api.post('/auth/login', payload),
@@ -32,12 +51,12 @@ export const productApi = {
   list: (params) => api.get('/products', { params }),
   save: (product) =>
     product._id ? api.put(`/products/${product._id}`, product) : api.post('/products', product),
-  remove: (id) => api.delete(`/products/${id}`),
+  remove: (id) => api.delete(`/products/${encodeURIComponent(id)}`),
   bulkImport: (products) => api.post('/products/bulk-import', { products }),
 };
 
 export const billApi = {
-  list: () => api.get('/bills'),
+  list: (params) => api.get('/bills', { params }),
   syncBatch: (bills) => api.post('/bills/sync', { bills }),
   returnBill: (id, payload) => api.post(`/bills/${id}/return`, payload),
 };
@@ -56,6 +75,14 @@ export const staffApi = {
   update: (id, payload) => api.put(`/staff/${id}`, payload),
   remove: (id) => api.delete(`/staff/${id}`),
   activity: () => api.get('/staff/activity'),
+};
+
+export const salaryApi = {
+  month: (month) => api.get('/salary', { params: { month } }),
+  setRate: (staffId, payload) => api.put(`/salary/${staffId}/rate`, payload),
+  markDay: (staffId, payload) => api.put(`/salary/${staffId}/attendance`, payload),
+  addEntry: (staffId, payload) => api.post(`/salary/${staffId}/entries`, payload),
+  removeEntry: (id) => api.delete(`/salary/entries/${id}`),
 };
 
 export const subscriptionApi = {

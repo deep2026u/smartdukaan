@@ -1,11 +1,21 @@
 import * as SQLite from 'expo-sqlite';
 import { DEFAULT_SHOP } from '../utils/demoData';
 
-let dbInstance = null;
+let dbPromise = null;
 
-export async function getDb() {
-  if (dbInstance) return dbInstance;
-  dbInstance = await SQLite.openDatabaseAsync('smartdukaan.db');
+/** Every caller shares one open database, even when several ask for it at the same moment. */
+export function getDb() {
+  if (!dbPromise) {
+    dbPromise = openDb().catch((err) => {
+      dbPromise = null;
+      throw err;
+    });
+  }
+  return dbPromise;
+}
+
+async function openDb() {
+  const dbInstance = await SQLite.openDatabaseAsync('smartdukaan.db');
   await dbInstance.execAsync(`
     PRAGMA journal_mode = WAL;
 
@@ -75,17 +85,39 @@ export async function getDb() {
       id TEXT PRIMARY KEY NOT NULL,
       dataJson TEXT NOT NULL
     );
+
+    -- Changes made on this phone that the server has not confirmed yet
+    CREATE TABLE IF NOT EXISTS outbox (
+      seq INTEGER PRIMARY KEY AUTOINCREMENT,
+      kind TEXT NOT NULL,
+      payloadJson TEXT NOT NULL,
+      effectJson TEXT,
+      status TEXT DEFAULT 'pending',
+      error TEXT DEFAULT '',
+      createdAt TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS meta (
+      key TEXT PRIMARY KEY NOT NULL,
+      valueJson TEXT NOT NULL
+    );
   `);
-  // Safe column migrations for existing installs
-  try {
-    await dbInstance.execAsync('ALTER TABLE products ADD COLUMN nameHi TEXT DEFAULT ""');
-  } catch {}
-  try {
-    await dbInstance.execAsync('ALTER TABLE products ADD COLUMN hsnCode TEXT DEFAULT ""');
-  } catch {}
-  try {
-    await dbInstance.execAsync('ALTER TABLE products ADD COLUMN imageUrl TEXT DEFAULT ""');
-  } catch {}
+  // Columns added after the first release; the call fails harmlessly when one already exists
+  for (const column of [
+    "products ADD COLUMN nameHi TEXT DEFAULT ''",
+    "products ADD COLUMN hsnCode TEXT DEFAULT ''",
+    "products ADD COLUMN imageUrl TEXT DEFAULT ''",
+    'bills ADD COLUMN dataJson TEXT',
+    'udhaar_txns ADD COLUMN _id TEXT',
+    'udhaar_txns ADD COLUMN clientTxnId TEXT',
+    'udhaar_txns ADD COLUMN counterCode TEXT',
+  ]) {
+    try {
+      await dbInstance.execAsync(`ALTER TABLE ${column}`);
+    } catch {
+      // already there
+    }
+  }
   return dbInstance;
 }
 
@@ -98,6 +130,7 @@ function mapProductRow(r) {
 
 function mapBillRow(r) {
   return {
+    ...JSON.parse(r.dataJson || '{}'), // everything the columns below do not cover
     id: r.id,
     clientTxnId: r.clientTxnId,
     invoiceNumber: r.invoiceNumber,
@@ -114,18 +147,54 @@ function mapBillRow(r) {
   };
 }
 
+function mapOutboxRow(r) {
+  return {
+    seq: r.seq,
+    kind: r.kind,
+    payload: JSON.parse(r.payloadJson),
+    effect: r.effectJson ? JSON.parse(r.effectJson) : null,
+    status: r.status,
+    error: r.error,
+    createdAt: r.createdAt,
+  };
+}
+
+const UPSERT_PRODUCT = `
+  INSERT INTO products
+    (id, _id, name, nameHi, sku, barcode, category, purchasePrice, sellingPrice, mrp, gstPercent, hsnCode, stock, lowStockThreshold, unit, isLoose, emoji, imageUrl)
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  ON CONFLICT(id) DO UPDATE SET
+    _id = excluded._id, name = excluded.name, nameHi = excluded.nameHi, sku = excluded.sku,
+    barcode = excluded.barcode, category = excluded.category, purchasePrice = excluded.purchasePrice,
+    sellingPrice = excluded.sellingPrice, mrp = excluded.mrp, gstPercent = excluded.gstPercent,
+    hsnCode = excluded.hsnCode, stock = excluded.stock, lowStockThreshold = excluded.lowStockThreshold,
+    unit = excluded.unit, isLoose = excluded.isLoose, emoji = excluded.emoji, imageUrl = excluded.imageUrl`;
+
+let queue = Promise.resolve();
+
 export const sqliteDb = {
+  /**
+   * Runs `task` as one database transaction, after any earlier one has finished.
+   * All writes go through here, so a sale and a cloud refresh can never mix half-way.
+   * Do not call it from inside another `atomic` task.
+   */
+  atomic(task) {
+    const run = queue.then(async () => {
+      const db = await getDb();
+      let result;
+      await db.withTransactionAsync(async () => {
+        result = await task();
+      });
+      return result;
+    });
+    queue = run.catch(() => {});
+    return run;
+  },
+
   async getShop() {
     const db = await getDb();
     const row = await db.getFirstAsync('SELECT dataJson FROM shop_profile WHERE id = ?', ['shop-1']);
-    if (!row) {
-      await db.runAsync('INSERT OR REPLACE INTO shop_profile (id, dataJson) VALUES (?, ?)', [
-        'shop-1',
-        JSON.stringify({ ...DEFAULT_SHOP, invoiceSeq: 1 }),
-      ]);
-      return { ...DEFAULT_SHOP, invoiceSeq: 1 };
-    }
-    return JSON.parse(row.dataJson);
+    return row ? JSON.parse(row.dataJson) : { ...DEFAULT_SHOP };
   },
 
   async saveShop(shop) {
@@ -136,47 +205,47 @@ export const sqliteDb = {
     ]);
   },
 
-  async getProducts(limit = 200) {
+  async getMeta(key) {
     const db = await getDb();
-    const rows = await db.getAllAsync('SELECT * FROM products ORDER BY rowid DESC LIMIT ?', [limit]);
+    const row = await db.getFirstAsync('SELECT valueJson FROM meta WHERE key = ?', [key]);
+    return row ? JSON.parse(row.valueJson) : null;
+  },
+
+  async setMeta(key, value) {
+    const db = await getDb();
+    await db.runAsync('INSERT OR REPLACE INTO meta (key, valueJson) VALUES (?, ?)', [
+      key,
+      JSON.stringify(value),
+    ]);
+  },
+
+  async getProducts() {
+    const db = await getDb();
+    const rows = await db.getAllAsync('SELECT * FROM products ORDER BY rowid DESC');
     return rows.map(mapProductRow);
+  },
+
+  async getProduct(id) {
+    const db = await getDb();
+    const row = await db.getFirstAsync('SELECT * FROM products WHERE id = ? OR _id = ? LIMIT 1', [id, id]);
+    return row ? mapProductRow(row) : null;
   },
 
   async findByBarcode(code) {
     const db = await getDb();
+    const clean = String(code || '').trim();
+    if (!clean) return null;
     const row = await db.getFirstAsync(
       'SELECT * FROM products WHERE barcode = ? OR LOWER(sku) = LOWER(?) LIMIT 1',
-      [code, code]
+      [clean, clean]
     );
     return row ? mapProductRow(row) : null;
   },
 
-  async searchProducts(query, category = 'all', limit = 60) {
+  async putProducts(products) {
     const db = await getDb();
-    const q = `%${query.trim()}%`;
-    const params = [];
-    let sql = 'SELECT * FROM products WHERE 1=1';
-    if (category && category !== 'all') {
-      sql += ' AND category = ?';
-      params.push(category);
-    }
-    if (query.trim()) {
-      sql += ' AND (name LIKE ? OR sku LIKE ? OR barcode LIKE ?)';
-      params.push(q, q, q);
-    }
-    sql += ' ORDER BY rowid DESC LIMIT ?';
-    params.push(limit);
-    const rows = await db.getAllAsync(sql, params);
-    return rows.map(mapProductRow);
-  },
-
-  async upsertProduct(p) {
-    const db = await getDb();
-    await db.runAsync(
-      `INSERT OR REPLACE INTO products
-       (id, _id, name, nameHi, sku, barcode, category, purchasePrice, sellingPrice, mrp, gstPercent, hsnCode, stock, lowStockThreshold, unit, isLoose, emoji, imageUrl)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [
+    for (const p of products) {
+      await db.runAsync(UPSERT_PRODUCT, [
         p.id,
         p._id || null,
         p.name,
@@ -186,51 +255,17 @@ export const sqliteDb = {
         p.category || 'staples',
         Number(p.purchasePrice || 0),
         Number(p.sellingPrice || 0),
-        Number(p.mrp || p.sellingPrice || 0),
+        Number(p.mrp ?? p.sellingPrice ?? 0),
         Number(p.gstPercent || 0),
         p.hsnCode || '',
         Number(p.stock || 0),
-        Number(p.lowStockThreshold || 10),
+        Number(p.lowStockThreshold ?? 10),
         p.unit || 'packet',
         p.isLoose ? 1 : 0,
         p.emoji || '📦',
         p.imageUrl || '',
-      ]
-    );
-  },
-
-  async bulkUpsertProducts(products = []) {
-    if (!products.length) return;
-    const db = await getDb();
-    await db.withTransactionAsync(async () => {
-      for (const p of products) {
-        await db.runAsync(
-          `INSERT OR REPLACE INTO products
-           (id, _id, name, nameHi, sku, barcode, category, purchasePrice, sellingPrice, mrp, gstPercent, hsnCode, stock, lowStockThreshold, unit, isLoose, emoji, imageUrl)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-          [
-            p.id,
-            p._id || null,
-            p.name,
-            p.nameHi || '',
-            p.sku || '',
-            p.barcode || '',
-            p.category || 'staples',
-            Number(p.purchasePrice || 0),
-            Number(p.sellingPrice || 0),
-            Number(p.mrp || p.sellingPrice || 0),
-            Number(p.gstPercent || 0),
-            p.hsnCode || '',
-            Number(p.stock || 0),
-            Number(p.lowStockThreshold || 10),
-            p.unit || 'packet',
-            p.isLoose ? 1 : 0,
-            p.emoji || '📦',
-            p.imageUrl || '',
-          ]
-        );
-      }
-    });
+      ]);
+    }
   },
 
   async updateProductStock(id, nextStock) {
@@ -243,54 +278,62 @@ export const sqliteDb = {
 
   async deleteProduct(id) {
     const db = await getDb();
-    await db.runAsync('DELETE FROM products WHERE id = ? OR _id = ?', [id, id]);
+    await db.runAsync('DELETE FROM products WHERE id = ?', [id]);
   },
 
-  async getBills(limit = 200) {
+  async getBills(limit) {
     const db = await getDb();
     const rows = await db.getAllAsync('SELECT * FROM bills ORDER BY createdAt DESC LIMIT ?', [limit]);
     return rows.map(mapBillRow);
   },
 
+  async getBillByTxn(clientTxnId) {
+    const db = await getDb();
+    const row = await db.getFirstAsync('SELECT * FROM bills WHERE clientTxnId = ?', [clientTxnId]);
+    return row ? mapBillRow(row) : null;
+  },
+
   async getPendingBills() {
     const db = await getDb();
-    const rows = await db.getAllAsync("SELECT * FROM bills WHERE syncStatus = 'pending'");
+    const rows = await db.getAllAsync("SELECT * FROM bills WHERE syncStatus = 'pending' ORDER BY createdAt");
     return rows.map(mapBillRow);
   },
 
-  async upsertBill(b) {
+  /** Highest number used on this phone for invoice numbers starting with `head`. */
+  async highestInvoiceSeq(head) {
     const db = await getDb();
+    const row = await db.getFirstAsync(
+      `SELECT MAX(CAST(SUBSTR(invoiceNumber, ?) AS INTEGER)) AS seq
+       FROM bills WHERE SUBSTR(invoiceNumber, 1, ?) = ?`,
+      [head.length + 1, head.length, head]
+    );
+    return Number(row?.seq || 0);
+  },
+
+  async putBill(b) {
+    const db = await getDb();
+    const { customer, items, payment, ...rest } = b;
     await db.runAsync(
       `INSERT OR REPLACE INTO bills
-       (id, clientTxnId, invoiceNumber, createdAt, customerJson, itemsJson, subtotal, gstTotal, grandTotal, paymentJson, status, syncStatus, syncedAt)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       (id, clientTxnId, invoiceNumber, createdAt, customerJson, itemsJson, subtotal, gstTotal, grandTotal, paymentJson, status, syncStatus, syncedAt, dataJson)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         b.id,
         b.clientTxnId,
         b.invoiceNumber,
         b.createdAt,
-        JSON.stringify(b.customer || {}),
-        JSON.stringify(b.items || []),
+        JSON.stringify(customer || {}),
+        JSON.stringify(items || []),
         Number(b.subtotal || 0),
         Number(b.gstTotal || 0),
         Number(b.grandTotal || 0),
-        JSON.stringify(b.payment || {}),
+        JSON.stringify(payment || {}),
         b.status || 'completed',
         b.syncStatus || 'pending',
         b.syncedAt || null,
+        JSON.stringify(rest),
       ]
     );
-  },
-
-  async markBillsSynced(clientTxnIds, syncedAt) {
-    if (!clientTxnIds.length) return;
-    const db = await getDb();
-    for (const txnId of clientTxnIds) {
-      await db.runAsync(
-        "UPDATE bills SET syncStatus = 'synced', syncedAt = ? WHERE clientTxnId = ?",
-        [syncedAt, txnId]
-      );
-    }
   },
 
   async getCustomers() {
@@ -298,11 +341,14 @@ export const sqliteDb = {
     return db.getAllAsync('SELECT * FROM customers ORDER BY udhaarBalance DESC');
   },
 
-  async upsertCustomer(c) {
+  async getCustomerByPhone(phone) {
     const db = await getDb();
-    if (c.phone) {
-      await db.runAsync('DELETE FROM customers WHERE phone = ? AND id != ?', [c.phone, c.id]);
-    }
+    return db.getFirstAsync('SELECT * FROM customers WHERE phone = ?', [phone]);
+  },
+
+  async putCustomer(c) {
+    const db = await getDb();
+    await db.runAsync('DELETE FROM customers WHERE phone = ? AND id != ?', [c.phone, c.id]);
     await db.runAsync(
       `INSERT OR REPLACE INTO customers (id, _id, name, phone, udhaarBalance, createdAt)
        VALUES (?, ?, ?, ?, ?, ?)`,
@@ -312,16 +358,56 @@ export const sqliteDb = {
 
   async getUdhaarTxns() {
     const db = await getDb();
-    return db.getAllAsync('SELECT * FROM udhaar_txns ORDER BY createdAt DESC LIMIT 200');
+    return db.getAllAsync('SELECT * FROM udhaar_txns ORDER BY createdAt DESC');
   },
 
-  async insertUdhaarTxn(tx) {
+  async putUdhaarTxn(tx) {
     const db = await getDb();
     await db.runAsync(
-      `INSERT OR REPLACE INTO udhaar_txns (id, customerId, type, amount, mode, note, createdAt)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      [tx.id, tx.customerId, tx.type, Number(tx.amount), tx.mode || 'cash', tx.note || '', tx.createdAt]
+      `INSERT OR REPLACE INTO udhaar_txns (id, _id, clientTxnId, customerId, type, amount, mode, counterCode, note, createdAt)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        tx.id,
+        tx._id || null,
+        tx.clientTxnId || null,
+        tx.customerId,
+        tx.type,
+        Number(tx.amount),
+        tx.mode || 'cash',
+        tx.counterCode || null,
+        tx.note || '',
+        tx.createdAt,
+      ]
     );
+  },
+
+  async deleteUdhaarTxn(id) {
+    const db = await getDb();
+    await db.runAsync('DELETE FROM udhaar_txns WHERE id = ?', [id]);
+  },
+
+  /** Queued changes, oldest first, including ones the server refused. */
+  async getOutbox() {
+    const db = await getDb();
+    return (await db.getAllAsync('SELECT * FROM outbox ORDER BY seq')).map(mapOutboxRow);
+  },
+
+  async addOutbox({ kind, payload, effect = null }) {
+    const db = await getDb();
+    await db.runAsync(
+      'INSERT INTO outbox (kind, payloadJson, effectJson, createdAt) VALUES (?, ?, ?, ?)',
+      [kind, JSON.stringify(payload), effect ? JSON.stringify(effect) : null, new Date().toISOString()]
+    );
+  },
+
+  async rejectOutbox(seq, error) {
+    const db = await getDb();
+    await db.runAsync("UPDATE outbox SET status = 'rejected', error = ? WHERE seq = ?", [error, seq]);
+  },
+
+  async deleteOutbox(seq) {
+    const db = await getDb();
+    await db.runAsync('DELETE FROM outbox WHERE seq = ?', [seq]);
   },
 
   async clearAllLocal() {
@@ -331,6 +417,9 @@ export const sqliteDb = {
       DELETE FROM bills;
       DELETE FROM customers;
       DELETE FROM udhaar_txns;
+      DELETE FROM outbox;
+      DELETE FROM meta;
+      DELETE FROM shop_profile;
     `);
   },
 };

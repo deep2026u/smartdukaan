@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { useDispatch, useSelector } from 'react-redux';
 import {
   Search,
@@ -10,11 +11,11 @@ import {
   Package,
   Camera,
 } from 'lucide-react';
-import { db, pullLatestFromCloud } from '../services/db';
-import { productApi } from '../services/api';
+import { db, pullLatestFromCloud, queueChange, uploadNow } from '../services/db';
 import { PRODUCT_CATEGORIES } from '../utils/demoData';
+import { isOwnerUser } from '../utils/access';
 import { formatINR } from '../utils/formatters';
-import { t } from '../utils/i18n';
+import { t, tr } from '../utils/i18n';
 import { showToast } from '../store/uiSlice';
 import ProductFormModal from '../components/products/ProductFormModal';
 import CsvImportModal from '../components/products/CsvImportModal';
@@ -26,11 +27,13 @@ const PRODUCTS_PER_PAGE = 12;
 export default function ProductsPage() {
   const dispatch = useDispatch();
   const lang = useSelector((s) => s.ui.lang);
+  const isOwner = isOwnerUser(useSelector((s) => s.auth.user));
+  const [searchParams] = useSearchParams();
 
   const [products, setProducts] = useState([]);
   const [search, setSearch] = useState('');
   const [category, setCategory] = useState('all');
-  const [stockFilter, setStockFilter] = useState('all'); // 'all' | 'low'
+  const [stockFilter, setStockFilter] = useState(() => (searchParams.get('low') ? 'low' : 'all')); // 'all' | 'low'
   const [page, setPage] = useState(1);
 
   const [formOpen, setFormOpen] = useState(false);
@@ -84,48 +87,52 @@ export default function ProductsPage() {
     return filtered.slice((safePage - 1) * PRODUCTS_PER_PAGE, safePage * PRODUCTS_PER_PAGE);
   }, [filtered, page]);
 
-  async function handleSaveProduct(product) {
-    let saved = { ...product, clientId: product.id };
-    if (localStorage.getItem('sd_token')) {
-      try {
-        const { data } = await productApi.save(saved);
-        if (data?.product?._id) {
-          saved._id = data.product._id;
-        }
-      } catch {
-        // Saved locally in IndexedDB; will work offline
-      }
-    }
-    await db.products.put(saved);
+  /** Sends queued changes now and reports the outcome; anything unsent is retried later. */
+  async function finishChange(message, type = 'success') {
     await loadProducts();
-    dispatch(showToast({ message: `Saved ${product.name}`, type: 'success' }));
+    const problem = await uploadNow();
+    dispatch(
+      showToast(problem ? { message: tr('Not saved: {0}', problem), type: 'error' } : { message, type })
+    );
+    if (problem) await loadProducts(true);
+  }
+
+  async function handleSaveProduct(product) {
+    const saved = { ...product, clientId: product.id };
+    const before = await db.products.get(product.id);
+    await db.products.put(saved);
+    const payload = { ...saved };
+    // Editing a price must not undo what other counters sold meanwhile
+    if (before?._id && Number(before.stock) === Number(saved.stock)) delete payload.stock;
+    if (!isOwner) delete payload.purchasePrice; // staff neither see nor change it
+    await queueChange('productSave', payload);
+    await finishChange(tr('Saved {0}', product.name));
   }
 
   async function handleDeleteProduct(product) {
+    if (!window.confirm(tr('Delete "{0}" from your products?', product.name))) return;
     await db.products.delete(product.id);
-    if (localStorage.getItem('sd_token') && product._id) {
-      try {
-        await productApi.remove(product._id);
-      } catch {
-        // ignore network error
-      }
-    }
-    await loadProducts();
-    dispatch(showToast({ message: `Deleted ${product.name}`, type: 'info' }));
+    await queueChange('productDelete', { id: product._id || product.id });
+    await finishChange(tr('Deleted {0}', product.name), 'info');
   }
 
   async function handleBulkImport(rows) {
-    const withClientId = rows.map((r) => ({ ...r, clientId: r.id }));
-    await db.products.bulkPut(withClientId);
-    if (localStorage.getItem('sd_token')) {
-      try {
-        await productApi.bulkImport(withClientId);
-      } catch {
-        // ignore network error
-      }
+    if (rows.length === 0) {
+      dispatch(
+        showToast({ message: tr('Nothing to add. Each product needs a name and a price.'), type: 'error' })
+      );
+      return;
     }
-    await loadProducts();
-    dispatch(showToast({ message: `Imported ${rows.length} products`, type: 'success' }));
+    const withClientId = rows.map((r) => {
+      const product = { ...r, clientId: r.id };
+      if (!isOwner) delete product.purchasePrice;
+      return product;
+    });
+    await db.products.bulkPut(withClientId);
+    for (let i = 0; i < withClientId.length; i += 500) {
+      await queueChange('productBulk', { products: withClientId.slice(i, i + 500) });
+    }
+    await finishChange(tr('{0} products added', rows.length));
   }
 
   return (
@@ -138,7 +145,7 @@ export default function ProductsPage() {
             {t(lang, 'products')} ({products.length})
           </h1>
           <p className="text-xs sm:text-sm text-slate-500">
-            Manage kirana catalog, barcodes, GST rates, and offline stock
+            {tr('Everything you sell, with price and stock')}
           </p>
         </div>
 
@@ -149,7 +156,7 @@ export default function ProductsPage() {
             className="flex items-center gap-1.5 rounded-2xl border border-teal-200 bg-teal-50 px-4 py-2.5 text-xs font-bold text-teal-700 shadow-sm hover:bg-teal-100 dark:border-teal-800 dark:bg-teal-950/40 dark:text-teal-300"
           >
             <Camera className="h-4 w-4" />
-            Scan Page
+            {tr('From photo')}
           </button>
           <button
             type="button"
@@ -181,7 +188,7 @@ export default function ProductsPage() {
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search by product name, SKU or barcode..."
+            placeholder={tr('Product name or barcode')}
             className="w-full rounded-2xl border border-slate-200 bg-white py-2.5 pl-10 pr-4 text-sm focus:border-teal-500 focus:outline-none dark:border-slate-800 dark:bg-slate-900"
           />
         </div>
@@ -236,8 +243,8 @@ export default function ProductsPage() {
                     <h3 className="text-sm font-bold text-slate-900 dark:text-white truncate">
                       {lang === 'hi' ? p.nameHi || p.name : p.name}
                     </h3>
-                    <p className="text-[11px] font-mono text-slate-400 mt-0.5">
-                      {p.sku} • {p.barcode}
+                    <p className="text-xs font-mono text-slate-400 mt-0.5">
+                      {p.barcode}
                     </p>
                   </div>
                 </div>
@@ -273,22 +280,32 @@ export default function ProductsPage() {
                       {formatINR(p.mrp)}
                     </span>
                   )}
-                  <span className="ml-2 text-[11px] text-slate-400">GST {p.gstPercent}%</span>
+                  <span className="ml-2 text-xs text-slate-400">{tr('GST {0}%', p.gstPercent)}</span>
                 </div>
                 <span
-                  className={`rounded-lg px-2 py-1 text-[11px] font-bold ${
+                  className={`rounded-lg px-2 py-1 text-xs font-bold ${
                     isLow
                       ? 'bg-rose-50 text-rose-600 dark:bg-rose-950/50 dark:text-rose-300'
                       : 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300'
                   }`}
                 >
-                  {p.stock} {p.unit}
+                  {p.stock} {tr(p.unit || '')}
                 </span>
               </div>
             </div>
           );
         })}
       </div>
+
+      {filtered.length === 0 && (
+        <div className="rounded-2xl border border-dashed border-slate-300 py-12 text-center text-sm text-slate-500 dark:border-slate-700">
+          {products.length === 0
+            ? tr('No products yet. Tap Add Product to start.')
+            : stockFilter === 'low'
+              ? tr('Good! Nothing is running low.')
+              : tr('No product found.')}
+        </div>
+      )}
 
       <Pagination
         page={page}

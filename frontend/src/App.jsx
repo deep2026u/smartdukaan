@@ -1,8 +1,16 @@
 import { useEffect, useState } from 'react';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { useDispatch, useSelector } from 'react-redux';
-import { db, ensureSeeded, syncPendingBillsToServer, pullLatestFromCloud } from './services/db';
-import { setShopProfile } from './store/authSlice';
+import {
+  SHOP_ROW_ID,
+  countPending,
+  db,
+  ensureSeeded,
+  pullLatestFromCloud,
+  syncPendingBillsToServer,
+} from './services/db';
+import { authApi } from './services/api';
+import { loginSuccess, logout, setShopProfile } from './store/authSlice';
 import { setOnlineStatus, setPendingSyncCount, showToast } from './store/uiSlice';
 import AppLayout from './layouts/AppLayout';
 import LoginPage from './pages/LoginPage';
@@ -14,6 +22,8 @@ import InventoryPage from './pages/InventoryPage';
 import CustomersPage from './pages/CustomersPage';
 import CustomerDirectoryPage from './pages/CustomerDirectoryPage';
 import BillsPage from './pages/BillsPage';
+import SalaryPage from './pages/SalaryPage';
+import ExpensesPage from './pages/ExpensesPage';
 import StaffPage from './pages/StaffPage';
 import SettingsPage from './pages/SettingsPage';
 import Toast from './components/common/Toast';
@@ -30,6 +40,7 @@ import AdminSupportPage from './super-admin/AdminSupportPage';
 import AdminAnnouncementsPage from './super-admin/AdminAnnouncementsPage';
 import AdminAuditLogsPage from './super-admin/AdminAuditLogsPage';
 import AdminSettingsPage from './super-admin/AdminSettingsPage';
+import { tr, useLang } from './utils/i18n';
 
 function ProtectedRoute({ children }) {
   const isAuthenticated = useSelector((s) => s.auth.isAuthenticated);
@@ -63,6 +74,7 @@ function RoleHomeRedirect() {
 }
 
 export default function App() {
+  useLang();
   const dispatch = useDispatch();
   const theme = useSelector((s) => s.ui.theme);
   const [ready, setReady] = useState(false);
@@ -81,27 +93,52 @@ export default function App() {
   useEffect(() => {
     async function init() {
       await ensureSeeded();
-      if (navigator.onLine && localStorage.getItem('sd_token')) {
-        await syncPendingBillsToServer().catch(() => {});
-      }
-      const shop = await db.shopProfile.get('shop-demo-1');
+      const shop = await db.shopProfile.get(SHOP_ROW_ID);
       if (shop) dispatch(setShopProfile(shop));
-      const pending = await db.bills.where('syncStatus').equals('pending').count();
-      dispatch(setPendingSyncCount(pending));
+      dispatch(setPendingSyncCount(await countPending()));
       setReady(true);
+      // Never make the shopkeeper wait for the network before billing
+      refreshUser();
+      const pulled = await pullLatestFromCloud().catch(() => null);
+      if (pulled?.shop) dispatch(setShopProfile(pulled.shop));
+      dispatch(setPendingSyncCount(await countPending()));
     }
+
+    /** Uploads whatever is pending; stays silent when the server cannot be reached. */
+    async function syncQuietly() {
+      if (!navigator.onLine || !localStorage.getItem('sd_token')) return;
+      if ((await countPending()) === 0) return;
+      await syncPendingBillsToServer().catch(() => {});
+      dispatch(setPendingSyncCount(await countPending()));
+    }
+
+    /** Picks up a counter or permission the owner changed since this person signed in. */
+    async function refreshUser() {
+      if (!navigator.onLine || !localStorage.getItem('sd_token')) return;
+      const { user } = (await authApi.me().catch(() => null))?.data || {};
+      if (user && localStorage.getItem('sd_token')) {
+        const { _id, name, phone, role, assignedCounter, permissions, businessId } = user;
+        dispatch(
+          loginSuccess({
+            user: { id: _id, name, phone, role, assignedCounter, permissions, businessId },
+          })
+        );
+      }
+    }
+
     init();
+    // "Online" only means a network exists, so keep retrying until the server really answers
+    const retryTimer = setInterval(syncQuietly, 60000);
 
     async function handleOnline() {
       dispatch(setOnlineStatus(true));
-      const res = await syncPendingBillsToServer();
+      const res = await syncPendingBillsToServer().catch(() => null);
       await pullLatestFromCloud().catch(() => {});
-      const remaining = await db.bills.where('syncStatus').equals('pending').count();
-      dispatch(setPendingSyncCount(remaining));
-      if (res.syncedCount > 0) {
+      dispatch(setPendingSyncCount(await countPending()));
+      if (res?.syncedCount > 0) {
         dispatch(
           showToast({
-            message: `Back online! Synced ${res.syncedCount} offline bill(s).`,
+            message: tr('Internet is back. {0} bill(s) uploaded.', res.syncedCount),
             type: 'success',
           })
         );
@@ -110,12 +147,25 @@ export default function App() {
 
     function handleOffline() {
       dispatch(setOnlineStatus(false));
-      dispatch(showToast({ message: 'Offline mode active. Bills will save locally.', type: 'info' }));
+      dispatch(showToast({ message: tr('No internet. Keep billing; bills are saved on this device.'), type: 'info' }));
     }
 
+    function handleSessionEnded(e) {
+      dispatch(logout());
+      dispatch(showToast({ message: e.detail, type: 'error' }));
+    }
+
+    // Keeps the "to upload" count right whichever page made the change
+    const refreshPending = async () => dispatch(setPendingSyncCount(await countPending()));
+
+    window.addEventListener('sd:pending-changed', refreshPending);
+    window.addEventListener('sd:session-ended', handleSessionEnded);
     window.addEventListener('online', handleOnline);
     window.addEventListener('offline', handleOffline);
     return () => {
+      clearInterval(retryTimer);
+      window.removeEventListener('sd:pending-changed', refreshPending);
+      window.removeEventListener('sd:session-ended', handleSessionEnded);
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
     };
@@ -127,7 +177,7 @@ export default function App() {
         <div className="text-center space-y-2">
           <div className="h-10 w-10 mx-auto rounded-2xl bg-teal-600 animate-pulse" />
           <p className="text-sm font-bold text-slate-600 dark:text-slate-300">
-            Loading SmartDukaan POS...
+            {tr('Opening SmartDukaan...')}
           </p>
         </div>
       </div>
@@ -159,7 +209,9 @@ export default function App() {
           path="/setup"
           element={
             <ProtectedRoute>
-              <SetupWizardPage />
+              <OwnerRoute>
+                <SetupWizardPage />
+              </OwnerRoute>
             </ProtectedRoute>
           }
         />
@@ -215,10 +267,26 @@ export default function App() {
           />
           <Route path="bills" element={<BillsPage />} />
           <Route
+            path="expenses"
+            element={
+              <OwnerRoute>
+                <ExpensesPage />
+              </OwnerRoute>
+            }
+          />
+          <Route
             path="staff"
             element={
               <OwnerRoute>
                 <StaffPage />
+              </OwnerRoute>
+            }
+          />
+          <Route
+            path="salary"
+            element={
+              <OwnerRoute>
+                <SalaryPage />
               </OwnerRoute>
             }
           />

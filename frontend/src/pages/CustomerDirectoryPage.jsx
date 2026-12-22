@@ -2,15 +2,20 @@ import { useEffect, useMemo, useState } from 'react';
 import { useSelector } from 'react-redux';
 import { Users, Search, MessageCircle, Phone, CalendarDays, ShoppingBag, X, Eye, ReceiptText } from 'lucide-react';
 import { db, dedupeCustomersAndBills, pullLatestFromCloud } from '../services/db';
-import { formatDateTime, formatINR } from '../utils/formatters';
+import { isOwnerUser, visibleBills } from '../utils/access';
+import { formatDateTime, formatINR, localDay } from '../utils/formatters';
 import Pagination from '../components/common/Pagination';
+import { tr, useLang } from '../utils/i18n';
 
 const PAGE_SIZE = 10;
 
 export default function CustomerDirectoryPage() {
-  const shop = useSelector((s) => s.auth.shop);
+  useLang();
+  const { shop, user } = useSelector((s) => s.auth);
+  const isOwner = isOwnerUser(user);
   const [customers, setCustomers] = useState([]);
-  const [bills, setBills] = useState([]);
+  const [allBills, setAllBills] = useState([]);
+  const bills = useMemo(() => visibleBills(allBills, user), [allBills, user]);
   const [search, setSearch] = useState('');
   const [dateFilter, setDateFilter] = useState('');
   const [filter, setFilter] = useState('all'); // 'all' | 'repeat'
@@ -19,12 +24,12 @@ export default function CustomerDirectoryPage() {
 
   async function loadData(shouldPull = false) {
     await dedupeCustomersAndBills();
-    const [allCusts, allBills] = await Promise.all([
+    const [allCusts, savedBills] = await Promise.all([
       db.customers.toArray(),
       db.bills.toArray(),
     ]);
     setCustomers(allCusts);
-    setBills(allBills);
+    setAllBills(savedBills);
 
     if (shouldPull && navigator.onLine && localStorage.getItem('sd_token')) {
       const res = await pullLatestFromCloud().catch(() => null);
@@ -35,7 +40,7 @@ export default function CustomerDirectoryPage() {
           db.bills.toArray(),
         ]);
         setCustomers(freshCusts);
-        setBills(freshBills);
+        setAllBills(freshBills);
       }
     }
   }
@@ -64,7 +69,7 @@ export default function CustomerDirectoryPage() {
       }
       byPhone.set(p, prev);
 
-      const dIso = (b.createdAt || '').slice(0, 10);
+      const dIso = localDay(b.createdAt);
       if (dIso) {
         const set = datesByPhone.get(p) || new Set();
         set.add(dIso);
@@ -89,6 +94,7 @@ export default function CustomerDirectoryPage() {
           visitDates: datesByPhone.get(p) || new Set(),
         };
       })
+      .filter((c) => isOwner || c.billCount > 0)
       .sort((a, b) => b.totalSpent - a.totalSpent || b.billCount - a.billCount);
 
     return {
@@ -96,7 +102,7 @@ export default function CustomerDirectoryPage() {
       billTotalAll: Math.round(allActiveSum * 100) / 100,
       walkInTotal: Math.max(0, Math.round((allActiveSum - matchedPhoneSum) * 100) / 100),
     };
-  }, [customers, bills]);
+  }, [customers, bills, isOwner]);
 
   const stats = useMemo(() => {
     const repeatCount = enriched.filter((c) => c.billCount >= 2).length;
@@ -145,7 +151,7 @@ export default function CustomerDirectoryPage() {
   const selectedBillsByDay = useMemo(() => {
     const dayMap = new Map();
     for (const b of selectedBills) {
-      const iso = (b.createdAt || '').slice(0, 10) || 'unknown';
+      const iso = localDay(b.createdAt) || 'unknown';
       const entry = dayMap.get(iso) || { date: iso, bills: [], dayTotal: 0 };
       entry.bills.push(b);
       if (b.status !== 'returned' && b.status !== 'cancelled') {
@@ -157,7 +163,7 @@ export default function CustomerDirectoryPage() {
   }, [selectedBills]);
 
   function whatsappUrl(c) {
-    const msg = `Namaste ${c.name}, thank you for shopping at *${shop?.name || 'SmartDukaan'}*!`;
+    const msg = tr('Namaste {0}, thank you for shopping at *{1}*!', c.name, shop?.name || tr('SmartDukaan'));
     return `https://wa.me/91${c.phoneClean}?text=${encodeURIComponent(msg)}`;
   }
 
@@ -166,10 +172,12 @@ export default function CustomerDirectoryPage() {
       <div>
         <h1 className="text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
           <Users className="h-6 w-6 text-[#0D9F83]" />
-          Customers Directory
+          {tr('Customers')}
         </h1>
         <p className="text-xs sm:text-sm text-slate-500">
-          All registered &amp; billed customers with visit count, total spend, and contact info
+          {isOwner
+            ? tr('Everyone who has bought from you, and how much')
+            : tr('Everyone who has bought at your counter')}
         </p>
       </div>
 
@@ -178,25 +186,25 @@ export default function CustomerDirectoryPage() {
         <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs dark:border-slate-800 dark:bg-slate-900">
           <p className="text-xs font-semibold text-slate-500 flex items-center gap-1">
             <Users className="h-3.5 w-3.5 text-[#0D9F83]" />
-            Total Customers
+            {tr('Total Customers')}
           </p>
           <p className="mt-1 text-2xl font-extrabold text-slate-900 dark:text-white">{stats.total}</p>
         </div>
         <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs dark:border-slate-800 dark:bg-slate-900">
           <p className="text-xs font-semibold text-slate-500 flex items-center gap-1">
             <ShoppingBag className="h-3.5 w-3.5 text-emerald-600" />
-            Repeat Buyers (2+ visits)
+            {tr('Came 2 times or more')}
           </p>
           <p className="mt-1 text-2xl font-extrabold text-emerald-600">{stats.repeatCount}</p>
         </div>
         <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs dark:border-slate-800 dark:bg-slate-900">
-          <p className="text-xs font-semibold text-slate-500">Total Sales (Matches Dashboard)</p>
+          <p className="text-xs font-semibold text-slate-500">{tr('Total Sales')}</p>
           <p className="mt-1 text-2xl font-extrabold text-slate-900 dark:text-white">
             {formatINR(stats.totalSpentAll)}
           </p>
           {stats.walkInTotal > 0 && (
-            <p className="text-[11px] font-medium text-slate-400 mt-0.5">
-              incl. {formatINR(stats.walkInTotal)} walk-in / unlinked bills
+            <p className="text-xs font-medium text-slate-400 mt-0.5">
+              {tr('with {0} bills without a mobile number', formatINR(stats.walkInTotal))}
             </p>
           )}
         </div>
@@ -210,7 +218,7 @@ export default function CustomerDirectoryPage() {
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search customer by name or mobile..."
+            placeholder={tr('Customer name or mobile')}
             className="w-full rounded-2xl border border-slate-200 bg-white py-2.5 pl-10 pr-9 text-sm focus:border-[#0D9F83] focus:outline-none dark:border-slate-800 dark:bg-slate-900"
           />
           {search && (
@@ -229,14 +237,14 @@ export default function CustomerDirectoryPage() {
               type="date"
               value={dateFilter}
               onChange={(e) => setDateFilter(e.target.value)}
-              title="Filter customers by purchase date"
+              title={tr('Choose a date')}
               className="rounded-2xl border border-slate-200 bg-white px-3 py-2.5 text-xs font-bold text-slate-700 focus:border-[#0D9F83] focus:outline-none dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200"
             />
             {dateFilter && (
               <button
                 type="button"
                 onClick={() => setDateFilter('')}
-                title="Clear date filter"
+                title={tr('Show all dates')}
                 className="ml-1 rounded-xl p-2 text-slate-400 hover:bg-slate-100 hover:text-slate-700 cursor-pointer dark:hover:bg-slate-800"
               >
                 <X className="h-4 w-4" />
@@ -244,8 +252,8 @@ export default function CustomerDirectoryPage() {
             )}
           </div>
           {[
-            { id: 'all', label: `All (${stats.total})` },
-            { id: 'repeat', label: `Repeat (${stats.repeatCount})` },
+            { id: 'all', label: tr('All ({0})', stats.total) },
+            { id: 'repeat', label: tr('Regular ({0})', stats.repeatCount) },
           ].map((t) => (
             <button
               key={t.id}
@@ -266,7 +274,7 @@ export default function CustomerDirectoryPage() {
       {/* Customers List — Single Row per Customer */}
       {paginated.length === 0 ? (
         <div className="rounded-2xl border border-dashed border-slate-300 bg-white py-12 text-center text-sm text-slate-400 dark:border-slate-800 dark:bg-slate-900">
-          No customers found.
+          {tr('No customer found.')}
         </div>
       ) : (
         <div className="space-y-2">
@@ -285,24 +293,24 @@ export default function CustomerDirectoryPage() {
                     +91 {c.phoneClean}
                   </span>
                   {c.billCount >= 2 && (
-                    <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300">
-                      Repeat
+                    <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-xs font-bold text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300">
+                      {tr('Regular')}
                     </span>
                   )}
                   {Number(c.udhaarBalance || 0) > 0 && (
-                    <span className="rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-bold text-amber-700 dark:bg-amber-950/60 dark:text-amber-300">
-                      Due {formatINR(c.udhaarBalance)}
+                    <span className="rounded-full bg-amber-50 px-2 py-0.5 text-xs font-bold text-amber-700 dark:bg-amber-950/60 dark:text-amber-300">
+                      {tr('Udhaar {0}', formatINR(c.udhaarBalance))}
                     </span>
                   )}
                 </div>
-                <p className="text-[11px] text-slate-500 flex items-center gap-2 flex-wrap">
+                <p className="text-xs text-slate-500 flex items-center gap-2 flex-wrap">
                   <span>
-                    <strong className="text-slate-700 dark:text-slate-300">{c.billCount}</strong> bill{c.billCount === 1 ? '' : 's'}
+                    <strong className="text-slate-700 dark:text-slate-300">{c.billCount}</strong>{' '}{tr('bill(s)', c.billCount === 1 ? '' : 's')}
                   </span>
                   {c.lastVisit && (
                     <span className="inline-flex items-center gap-1">
                       <CalendarDays className="h-3 w-3" />
-                      Last: {formatDateTime(c.lastVisit)}
+                      {tr('Last visit: {0}', formatDateTime(c.lastVisit))}
                     </span>
                   )}
                 </p>
@@ -310,7 +318,7 @@ export default function CustomerDirectoryPage() {
 
               <div className="flex items-center justify-between sm:justify-end gap-3 shrink-0">
                 <div className="text-left sm:text-right">
-                  <p className="text-[10px] font-semibold uppercase text-slate-400">Spent</p>
+                  <p className="text-xs font-semibold uppercase text-slate-400">{tr('Bought for')}</p>
                   <p className="text-base font-extrabold text-[#0D9F83]">{formatINR(c.totalSpent)}</p>
                 </div>
                 <div className="flex items-center gap-1.5">
@@ -318,7 +326,7 @@ export default function CustomerDirectoryPage() {
                     href={whatsappUrl(c)}
                     target="_blank"
                     rel="noreferrer"
-                    title="Message on WhatsApp"
+                    title={tr('Message on WhatsApp')}
                     className="rounded-xl bg-emerald-50 p-2 text-emerald-700 hover:bg-emerald-100 dark:bg-emerald-950/50 dark:text-emerald-300"
                   >
                     <MessageCircle className="h-4 w-4" />
@@ -329,7 +337,7 @@ export default function CustomerDirectoryPage() {
                     className="inline-flex items-center gap-1 rounded-xl border border-slate-200 px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50 cursor-pointer dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
                   >
                     <Eye className="h-3.5 w-3.5" />
-                    View
+                    {tr('View')}
                   </button>
                 </div>
               </div>
@@ -356,7 +364,7 @@ export default function CustomerDirectoryPage() {
                   {selectedCustomer.name}
                 </h2>
                 <p className="text-xs font-mono text-slate-500 mt-0.5">
-                  +91 {selectedCustomer.phoneClean} • {selectedCustomer.billCount} bill(s) • Total Spent:{' '}
+                  {tr('+91 {0} • {1} bill(s) • Total:', selectedCustomer.phoneClean, selectedCustomer.billCount)}{' '}
                   <strong className="text-[#0D9F83]">{formatINR(selectedCustomer.totalSpent)}</strong>
                 </p>
               </div>
@@ -372,7 +380,7 @@ export default function CustomerDirectoryPage() {
             <div className="mt-3 overflow-y-auto space-y-4 flex-1">
               {selectedBillsByDay.length === 0 ? (
                 <p className="py-10 text-center text-xs text-slate-400">
-                  No purchase bills recorded for this customer yet.
+                  {tr('No bills for this customer yet.')}
                 </p>
               ) : (
                 selectedBillsByDay.map((day) => (
@@ -386,10 +394,10 @@ export default function CustomerDirectoryPage() {
                               month: 'short',
                               year: 'numeric',
                             })
-                          : 'Other'}
+                          : tr('Other')}
                       </span>
                       <span className="font-bold text-slate-600 dark:text-slate-300">
-                        {day.bills.length} bill{day.bills.length === 1 ? '' : 's'} •{' '}
+                        {tr('{0} bill(s) •', day.bills.length, day.bills.length === 1 ? '' : 's')}{' '}
                         <strong className="text-[#064E43] dark:text-[#0D9F83]">
                           {formatINR(day.dayTotal)}
                         </strong>
@@ -407,17 +415,17 @@ export default function CustomerDirectoryPage() {
                               <span className="font-mono font-extrabold text-slate-900 dark:text-white">
                                 {b.invoiceNumber}
                               </span>
-                              <span className="rounded bg-teal-50 px-1.5 py-0.5 text-[10px] font-bold uppercase text-teal-700 dark:bg-teal-950/60 dark:text-teal-300">
+                              <span className="rounded bg-teal-50 px-1.5 py-0.5 text-xs font-bold uppercase text-teal-700 dark:bg-teal-950/60 dark:text-teal-300">
                                 {b.payment?.mode}
                               </span>
                               {(b.status === 'returned' || b.status === 'cancelled') && (
-                                <span className="rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-bold uppercase text-rose-700">
+                                <span className="rounded bg-rose-100 px-1.5 py-0.5 text-xs font-bold uppercase text-rose-700">
                                   {b.status}
                                 </span>
                               )}
                             </div>
-                            <p className="text-[11px] text-slate-500 mt-0.5">
-                              {formatDateTime(b.createdAt)} • Counter {b.counterCode || b.invoiceNumber?.split('-')[1] || 'C1'}
+                            <p className="text-xs text-slate-500 mt-0.5">
+                              {tr('{0} • Counter {1}', formatDateTime(b.createdAt), b.counterCode || b.invoiceNumber?.split('-')[1] || 'C1')}
                             </p>
                           </div>
                           <span className="text-base font-extrabold text-[#064E43] dark:text-[#0D9F83] shrink-0">
@@ -428,7 +436,7 @@ export default function CustomerDirectoryPage() {
                         {Array.isArray(b.items) && b.items.length > 0 && (
                           <div className="pt-2 border-t border-slate-200/70 dark:border-slate-700/60 space-y-1">
                             {b.items.map((it, i) => (
-                              <div key={i} className="flex justify-between text-[11px] text-slate-600 dark:text-slate-300">
+                              <div key={i} className="flex justify-between text-xs text-slate-600 dark:text-slate-300">
                                 <span className="truncate pr-2">
                                   {it.name} × {it.isLoose ? `${it.weightGrams}g` : it.qty}
                                 </span>

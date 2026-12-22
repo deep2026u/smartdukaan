@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { useDispatch } from 'react-redux';
+import { useDispatch, useSelector } from 'react-redux';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   Boxes,
@@ -12,14 +12,25 @@ import {
   History,
   X,
 } from 'lucide-react';
-import { db, pullLatestFromCloud } from '../services/db';
+import {
+  db,
+  newTxnId,
+  pullLatestFromCloud,
+  queueChange,
+  refreshRows,
+  uploadNow,
+} from '../services/db';
 import { inventoryApi } from '../services/api';
-import { formatDateTime, formatINR } from '../utils/formatters';
+import { isOwnerUser } from '../utils/access';
+import { formatDateTime, formatINR, round3 } from '../utils/formatters';
 import { showToast } from '../store/uiSlice';
+import { tr, useLang } from '../utils/i18n';
 
 export default function InventoryPage() {
+  useLang();
   const dispatch = useDispatch();
   const [searchParams] = useSearchParams();
+  const isOwner = isOwnerUser(useSelector((s) => s.auth.user));
   const isCloud = Boolean(localStorage.getItem('sd_token'));
 
   const [tab, setTab] = useState(() => {
@@ -71,16 +82,10 @@ export default function InventoryPage() {
         ]);
         const freshProds = await db.products.toArray();
         setProducts(freshProds);
-        if (supRes.data?.suppliers) {
-          const mapped = supRes.data.suppliers.map((s) => ({ ...s, id: s._id }));
-          await db.suppliers.bulkPut(mapped);
-          setSuppliers(mapped);
-        }
-        if (movRes.data?.movements) {
-          const mappedM = movRes.data.movements.map((m) => ({ ...m, id: m._id }));
-          await db.stockMovements.bulkPut(mappedM);
-          setMovements(mappedM);
-        }
+        await refreshRows(db.suppliers, supRes.data.suppliers);
+        await refreshRows(db.stockMovements, movRes.data.movements);
+        setSuppliers(await db.suppliers.toArray());
+        setMovements(await db.stockMovements.orderBy('createdAt').reverse().toArray());
       } catch {
         // offline fallback
       }
@@ -101,26 +106,20 @@ export default function InventoryPage() {
   async function handleAddSupplier(e) {
     e.preventDefault();
     if (!supForm.name.trim()) return;
-    let rec = {
-      id: `sup-${Date.now()}`,
+    const clientTxnId = newTxnId('sup');
+    const rec = {
       ...supForm,
+      clientTxnId,
       name: supForm.name.trim(),
       gstin: supForm.gstin.trim().toUpperCase(),
-      createdAt: new Date().toISOString(),
     };
-    if (isCloud && navigator.onLine) {
-      try {
-        const { data } = await inventoryApi.createSupplier(rec);
-        if (data?.supplier?._id) rec = { ...data.supplier, id: data.supplier._id };
-      } catch {
-        // offline fallback
-      }
-    }
-    await db.suppliers.put(rec);
+    await db.suppliers.put({ ...rec, id: clientTxnId, createdAt: new Date().toISOString() });
+    await queueChange('supplierCreate', rec);
     setSupForm({ name: '', phone: '', gstin: '', address: '' });
     setSupModal(false);
+    const problem = await uploadNow();
     await loadAll();
-    dispatch(showToast({ message: 'Supplier saved!', type: 'success' }));
+    dispatch(showToast(problem ? { message: problem, type: 'error' } : { message: tr('Supplier saved'), type: 'success' }));
   }
 
   async function handleStockSubmit(e) {
@@ -128,53 +127,42 @@ export default function InventoryPage() {
     const prod = products.find((p) => p.id === stockForm.productId);
     const qty = Number(stockForm.quantity);
     if (!prod || !qty || qty <= 0) {
-      dispatch(showToast({ message: 'Select a product and valid quantity', type: 'error' }));
+      dispatch(showToast({ message: tr('Choose a product and enter the quantity'), type: 'error' }));
       return;
     }
 
     const sup = suppliers.find((s) => s.id === stockForm.supplierId);
     const delta = stockForm.type === 'purchase' || stockForm.type === 'adjustment' ? qty : -qty;
-    const now = new Date().toISOString();
-
-    let movRec = {
-      id: `mov-${Date.now()}`,
-      productId: prod.id,
+    const unitCost = Number(stockForm.unitCost) || 0;
+    const clientTxnId = newTxnId('mov');
+    const change = {
+      clientTxnId,
+      productId: prod._id || prod.id,
       productName: prod.name,
       type: stockForm.type,
-      quantityDelta: delta,
-      unitCost: Number(stockForm.unitCost) || prod.purchasePrice || 0,
+      unitCost: isOwner ? unitCost || prod.purchasePrice || 0 : 0,
       batchNo: stockForm.batchNo.trim(),
       expiryDate: stockForm.expiryDate || null,
       supplierId: sup?.id || '',
       supplierName: sup?.name || '',
       note: stockForm.note.trim(),
-      createdAt: now,
     };
 
-    const nextStock = Math.max(0, Math.round((Number(prod.stock || 0) + delta) * 100) / 100);
     await db.products.update(prod.id, {
-      stock: nextStock,
-      ...(stockForm.type === 'purchase' && Number(stockForm.unitCost) > 0
-        ? { purchasePrice: Number(stockForm.unitCost) }
-        : {}),
+      stock: Math.max(0, round3(Number(prod.stock || 0) + delta)),
+      ...(stockForm.type === 'purchase' && unitCost > 0 ? { purchasePrice: unitCost } : {}),
     });
-
-    if (isCloud && navigator.onLine) {
-      try {
-        const { data } = await inventoryApi.adjustStock({
-          ...stockForm,
-          productId: prod._id || prod.id,
-          productName: prod.name,
-          quantity: qty,
-          supplierName: sup?.name || '',
-        });
-        if (data?.movement?._id) movRec = { ...data.movement, id: data.movement._id };
-      } catch {
-        // offline fallback
-      }
-    }
-
-    await db.stockMovements.put(movRec);
+    await db.stockMovements.put({
+      ...change,
+      id: clientTxnId,
+      quantityDelta: delta,
+      createdAt: new Date().toISOString(),
+    });
+    await queueChange(
+      'stockAdjust',
+      { ...change, quantity: qty },
+      { stock: { productId: prod.id, delta } }
+    );
     setStockModal(false);
     setStockForm({
       productId: '',
@@ -186,8 +174,15 @@ export default function InventoryPage() {
       supplierId: '',
       note: '',
     });
+    const problem = await uploadNow();
     await loadAll();
-    dispatch(showToast({ message: `Stock updated for ${prod.name}`, type: 'success' }));
+    dispatch(
+      showToast(
+        problem
+          ? { message: problem, type: 'error' }
+          : { message: tr('Stock updated for {0}', prod.name), type: 'success' }
+      )
+    );
   }
 
   return (
@@ -197,10 +192,10 @@ export default function InventoryPage() {
         <div>
           <h1 className="text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
             <Boxes className="h-6 w-6 text-teal-600" />
-            Stock, Purchases & Suppliers
+            {tr('Stock')}
           </h1>
           <p className="text-xs sm:text-sm text-slate-500">
-            Record supplier purchases, damaged/expired write-offs, and track batch expiry
+            {tr('Add new stock, and remove damaged or expired goods')}
           </p>
         </div>
 
@@ -211,7 +206,7 @@ export default function InventoryPage() {
             className="flex items-center gap-1.5 rounded-2xl border border-slate-200 bg-white px-4 py-2.5 text-xs font-bold text-slate-700 shadow-xs hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
           >
             <Truck className="h-4 w-4 text-teal-600" />
-            Add Supplier
+            {tr('Add Supplier')}
           </button>
           <button
             type="button"
@@ -219,7 +214,7 @@ export default function InventoryPage() {
             className="flex items-center gap-1.5 rounded-2xl bg-teal-600 px-4 py-2.5 text-xs font-bold text-white shadow-md hover:bg-teal-700"
           >
             <Plus className="h-4 w-4" />
-            Purchase / Adjust Stock
+            {tr('Add Stock')}
           </button>
         </div>
       </div>
@@ -227,9 +222,9 @@ export default function InventoryPage() {
       {/* Tabs */}
       <div className="flex items-center gap-2 overflow-x-auto no-scrollbar">
         {[
-          { id: 'movements', label: `Stock History (${movements.length})`, icon: History },
-          { id: 'expiry', label: `Expiry Alerts (${expiringSoon.length})`, icon: AlertTriangle },
-          { id: 'suppliers', label: `Suppliers (${suppliers.length})`, icon: Truck },
+          { id: 'movements', label: tr('History ({0})', movements.length), icon: History },
+          { id: 'expiry', label: tr('Expiring soon ({0})', expiringSoon.length), icon: AlertTriangle },
+          { id: 'suppliers', label: tr('Suppliers ({0})', suppliers.length), icon: Truck },
         ].map((t) => {
           const Icon = t.icon;
           return (
@@ -254,7 +249,7 @@ export default function InventoryPage() {
         <div className="space-y-2.5">
           {movements.length === 0 ? (
             <div className="rounded-2xl border border-dashed border-slate-300 py-12 text-center text-sm text-slate-400 dark:border-slate-800">
-              No stock movements yet. Record a purchase entry or stock adjustment above.
+              {tr('Nothing here yet. When new goods come, tap Add Stock.')}
             </div>
           ) : (
             movements.map((m) => (
@@ -275,8 +270,8 @@ export default function InventoryPage() {
                     <p className="text-xs text-slate-500">
                       <span className="uppercase font-semibold">{m.type}</span>
                       {m.supplierName ? ` • ${m.supplierName}` : ''}
-                      {m.batchNo ? ` • Batch ${m.batchNo}` : ''}
-                      {m.expiryDate ? ` • Exp: ${String(m.expiryDate).slice(0, 10)}` : ''}
+                      {m.batchNo ? ` ${tr('• Batch {0}', m.batchNo)}` : ''}
+                      {m.expiryDate ? ` ${tr('• Expires: {0}', String(m.expiryDate).slice(0, 10))}` : ''}
                     </p>
                   </div>
                 </div>
@@ -288,7 +283,7 @@ export default function InventoryPage() {
                   >
                     {m.quantityDelta >= 0 ? `+${m.quantityDelta}` : m.quantityDelta}
                   </p>
-                  <p className="text-[11px] text-slate-400">{formatDateTime(m.createdAt)}</p>
+                  <p className="text-xs text-slate-400">{formatDateTime(m.createdAt)}</p>
                 </div>
               </div>
             ))
@@ -300,7 +295,7 @@ export default function InventoryPage() {
         <div className="space-y-2.5">
           {expiringSoon.length === 0 ? (
             <div className="rounded-2xl border border-dashed border-slate-300 py-12 text-center text-sm text-slate-400 dark:border-slate-800">
-              No batches expiring within 30 days.
+              {tr('Nothing expires in the next 30 days.')}
             </div>
           ) : (
             expiringSoon.map((m) => (
@@ -311,11 +306,11 @@ export default function InventoryPage() {
                 <div>
                   <p className="text-sm font-bold text-slate-900 dark:text-white">{m.productName}</p>
                   <p className="text-xs text-amber-800 dark:text-amber-300">
-                    Batch: {m.batchNo || 'N/A'} • Qty: {m.quantityDelta}
+                    {tr('Batch: {0} • Quantity: {1}', m.batchNo || 'N/A', m.quantityDelta)}
                   </p>
                 </div>
                 <span className="rounded-xl bg-amber-100 px-3 py-1 text-xs font-extrabold text-amber-900 dark:bg-amber-900/60 dark:text-amber-200">
-                  Exp: {String(m.expiryDate).slice(0, 10)}
+                  {tr('Expires: {0}', String(m.expiryDate).slice(0, 10))}
                 </span>
               </div>
             ))
@@ -327,7 +322,7 @@ export default function InventoryPage() {
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
           {suppliers.length === 0 ? (
             <div className="md:col-span-2 rounded-2xl border border-dashed border-slate-300 py-12 text-center text-sm text-slate-400 dark:border-slate-800">
-              No suppliers added yet.
+              {tr('No suppliers yet.')}
             </div>
           ) : (
             suppliers.map((s) => (
@@ -337,7 +332,7 @@ export default function InventoryPage() {
               >
                 <h3 className="text-sm font-bold text-slate-900 dark:text-white">{s.name}</h3>
                 {s.phone && <p className="text-xs font-mono text-slate-500 mt-0.5">{s.phone}</p>}
-                {s.gstin && <p className="text-[11px] font-mono text-teal-600 mt-0.5">GSTIN: {s.gstin}</p>}
+                {s.gstin && <p className="text-xs font-mono text-teal-600 mt-0.5">{tr('GSTIN: {0}', s.gstin)}</p>}
                 {s.address && <p className="text-xs text-slate-400 mt-1">{s.address}</p>}
               </div>
             ))
@@ -356,7 +351,7 @@ export default function InventoryPage() {
               className="w-full max-w-md rounded-t-3xl sm:rounded-3xl bg-white p-5 shadow-2xl dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
             >
               <div className="flex items-center justify-between mb-4">
-                <h3 className="text-base font-bold">Add Supplier / Wholesaler</h3>
+                <h3 className="text-base font-bold">{tr('Add Supplier')}</h3>
                 <button type="button" onClick={() => setSupModal(false)} className="p-1.5 text-slate-400">
                   <X className="h-5 w-5" />
                 </button>
@@ -367,35 +362,35 @@ export default function InventoryPage() {
                   required
                   value={supForm.name}
                   onChange={(e) => setSupForm({ ...supForm, name: e.target.value })}
-                  placeholder="Supplier Name *"
+                  placeholder={tr('Supplier Name *')}
                   className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm dark:border-slate-700 dark:bg-slate-800"
                 />
                 <input
                   type="tel"
                   value={supForm.phone}
                   onChange={(e) => setSupForm({ ...supForm, phone: e.target.value })}
-                  placeholder="Phone Number"
+                  placeholder={tr('Mobile Number')}
                   className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm dark:border-slate-700 dark:bg-slate-800"
                 />
                 <input
                   type="text"
                   value={supForm.gstin}
                   onChange={(e) => setSupForm({ ...supForm, gstin: e.target.value })}
-                  placeholder="Supplier GSTIN (Optional)"
+                  placeholder={tr('Supplier GSTIN (Optional)')}
                   className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm uppercase dark:border-slate-700 dark:bg-slate-800"
                 />
                 <input
                   type="text"
                   value={supForm.address}
                   onChange={(e) => setSupForm({ ...supForm, address: e.target.value })}
-                  placeholder="Address"
+                  placeholder={tr('Address')}
                   className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm dark:border-slate-700 dark:bg-slate-800"
                 />
                 <button
                   type="submit"
                   className="w-full rounded-2xl bg-teal-600 py-3 text-sm font-bold text-white hover:bg-teal-700"
                 >
-                  Save Supplier
+                  {tr('Save Supplier')}
                 </button>
               </form>
             </motion.div>
@@ -414,7 +409,7 @@ export default function InventoryPage() {
               className="w-full max-w-md rounded-t-3xl sm:rounded-3xl bg-white p-5 shadow-2xl dark:bg-slate-900 border border-slate-200 dark:border-slate-800 max-h-[90vh] overflow-y-auto"
             >
               <div className="flex items-center justify-between mb-4">
-                <h3 className="text-base font-bold">Purchase / Stock Adjustment</h3>
+                <h3 className="text-base font-bold">{tr('Change Stock')}</h3>
                 <button type="button" onClick={() => setStockModal(false)} className="p-1.5 text-slate-400">
                   <X className="h-5 w-5" />
                 </button>
@@ -426,20 +421,20 @@ export default function InventoryPage() {
                   onChange={(e) => setStockForm({ ...stockForm, productId: e.target.value })}
                   className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-sm dark:border-slate-700 dark:bg-slate-800"
                 >
-                  <option value="">Select Product *</option>
+                  <option value="">{tr('Choose product *')}</option>
                   {products.map((p) => (
                     <option key={p.id} value={p.id}>
-                      {p.name} (Stock: {p.stock} {p.unit} • {formatINR(p.sellingPrice)})
+                      {tr('{0} (Stock: {1} {2} • {3})', p.name, p.stock, p.unit, formatINR(p.sellingPrice))}
                     </option>
                   ))}
                 </select>
 
                 <div className="grid grid-cols-2 gap-2">
                   {[
-                    { id: 'purchase', label: '+ Purchase In' },
-                    { id: 'damaged', label: '- Damaged' },
-                    { id: 'expired', label: '- Expired' },
-                    { id: 'adjustment', label: '+ Manual Add' },
+                    { id: 'purchase', label: tr('+ New stock came') },
+                    { id: 'damaged', label: tr('- Damaged goods') },
+                    { id: 'expired', label: tr('- Expired goods') },
+                    { id: 'adjustment', label: tr('+ Counted more') },
                   ].map((t) => (
                     <button
                       key={t.id}
@@ -464,17 +459,17 @@ export default function InventoryPage() {
                     step="0.1"
                     value={stockForm.quantity}
                     onChange={(e) => setStockForm({ ...stockForm, quantity: e.target.value })}
-                    placeholder="Qty *"
+                    placeholder={tr('Quantity *')}
                     className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-sm font-bold dark:border-slate-700 dark:bg-slate-800"
                   />
-                  {stockForm.type === 'purchase' && (
+                  {isOwner && stockForm.type === 'purchase' && (
                     <input
                       type="number"
                       min={0}
                       step="0.5"
                       value={stockForm.unitCost}
                       onChange={(e) => setStockForm({ ...stockForm, unitCost: e.target.value })}
-                      placeholder="Cost / unit (₹)"
+                      placeholder={tr('Purchase price for one (₹)')}
                       className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-sm dark:border-slate-700 dark:bg-slate-800"
                     />
                   )}
@@ -487,7 +482,7 @@ export default function InventoryPage() {
                       onChange={(e) => setStockForm({ ...stockForm, supplierId: e.target.value })}
                       className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-sm dark:border-slate-700 dark:bg-slate-800"
                     >
-                      <option value="">Select Supplier (Optional)</option>
+                      <option value="">{tr('Supplier (Optional)')}</option>
                       {suppliers.map((s) => (
                         <option key={s.id} value={s.id}>
                           {s.name}
@@ -499,7 +494,7 @@ export default function InventoryPage() {
                         type="text"
                         value={stockForm.batchNo}
                         onChange={(e) => setStockForm({ ...stockForm, batchNo: e.target.value })}
-                        placeholder="Batch No."
+                        placeholder={tr('Batch number')}
                         className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs dark:border-slate-700 dark:bg-slate-800"
                       />
                       <input
@@ -516,7 +511,7 @@ export default function InventoryPage() {
                   type="submit"
                   className="w-full rounded-2xl bg-teal-600 py-3 text-sm font-bold text-white hover:bg-teal-700"
                 >
-                  Update Stock
+                  {tr('Save')}
                 </button>
               </form>
             </motion.div>

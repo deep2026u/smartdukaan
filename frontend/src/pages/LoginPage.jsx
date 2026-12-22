@@ -5,8 +5,9 @@ import { motion } from 'framer-motion';
 import { Store, Phone, Lock, User, ArrowRight, KeyRound, Eye, EyeOff } from 'lucide-react';
 import { loginSuccess, setShopProfile } from '../store/authSlice';
 import { showToast, toggleLang } from '../store/uiSlice';
-import { db, DEFAULT_SHOP, clearAllLocalData } from '../services/db';
-import { authApi, productApi, billApi, customerApi } from '../services/api';
+import { DEFAULT_SHOP, SHOP_ROW_ID, db, prepareDeviceForShop, pullLatestFromCloud } from '../services/db';
+import { authApi } from '../services/api';
+import { tr } from '../utils/i18n';
 
 export default function LoginPage() {
   const dispatch = useDispatch();
@@ -25,36 +26,38 @@ export default function LoginPage() {
   const [devOtpHint, setDevOtpHint] = useState('');
   const [newPassword, setNewPassword] = useState('');
 
-  async function finishAuth(user, isNewShop = false) {
-    let shop = await db.shopProfile.get('shop-demo-1');
-    if (!shop) {
-      shop = { ...DEFAULT_SHOP };
-      await db.shopProfile.put(shop);
-    }
-    if (isNewShop && shopName.trim()) {
-      shop = { ...shop, name: shopName.trim(), phone: phone.trim(), setupCompleted: false };
-      await db.shopProfile.put(shop);
-    }
-    dispatch(setShopProfile(shop));
-    dispatch(loginSuccess({ user }));
-    dispatch(showToast({ message: `Welcome, ${user.name}!`, type: 'success' }));
-    const isOwner = (user.role || 'owner') === 'owner';
-    navigate(shop.setupCompleted ? (isOwner ? '/dashboard' : '/pos') : '/setup');
+  const [busy, setBusy] = useState(false);
+
+  /** Asked only when another shop's unsynced work on this device would be lost. */
+  function confirmDiscard(count, otherShop) {
+    return window.confirm(
+      tr('This device has {0} bills or changes of "{1}" that are not uploaded yet. Sign in to that shop first to save them.\n\nPress OK only if you want to DELETE them and continue.', count, otherShop)
+    );
   }
 
   async function handleSubmit(e) {
     e.preventDefault();
+    if (busy) return; // a double tap must not register twice
+    setBusy(true);
+    try {
+      await submit();
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function submit() {
     if (mode === 'forgot') {
       if (!resetSent) {
         try {
           const { data } = await authApi.forgotPassword({ phone });
           setResetSent(true);
           setDevOtpHint(data?.devOtp || '');
-          dispatch(showToast({ message: data?.message || 'OTP sent!', type: 'success' }));
+          dispatch(showToast({ message: data?.message || tr('OTP sent'), type: 'success' }));
         } catch (err) {
           dispatch(
             showToast({
-              message: err.response?.data?.message || 'Could not send reset OTP',
+              message: err.response?.data?.message || tr('Could not send the OTP'),
               type: 'error',
             })
           );
@@ -74,11 +77,11 @@ export default function LoginPage() {
         setNewPassword('');
         setPassword('');
         setMode('login');
-        dispatch(showToast({ message: data?.message || 'Password updated!', type: 'success' }));
+        dispatch(showToast({ message: data?.message || tr('Password changed'), type: 'success' }));
       } catch (err) {
         dispatch(
           showToast({
-            message: err.response?.data?.message || 'Invalid OTP or password',
+            message: err.response?.data?.message || tr('Wrong OTP or password'),
             type: 'error',
           })
         );
@@ -90,22 +93,22 @@ export default function LoginPage() {
       const cleanPhone = phone.replace(/\D/g, '').slice(-10);
       const cleanGstin = gstin.trim().toUpperCase();
       if (!ownerName.trim() || !shopName.trim() || !cleanPhone || !password) {
-        dispatch(showToast({ message: 'Please fill all required fields', type: 'error' }));
+        dispatch(showToast({ message: tr('Fill in all boxes marked *'), type: 'error' }));
         return;
       }
       if (!/^\d{10}$/.test(cleanPhone)) {
-        dispatch(showToast({ message: 'Enter a valid 10-digit mobile number', type: 'error' }));
+        dispatch(showToast({ message: tr('Enter a valid 10-digit mobile number'), type: 'error' }));
         return;
       }
       if (password.length < 6) {
-        dispatch(showToast({ message: 'Password must be at least 6 characters', type: 'error' }));
+        dispatch(showToast({ message: tr('Password must be at least 6 characters'), type: 'error' }));
         return;
       }
       if (
         cleanGstin &&
         !/^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$/.test(cleanGstin)
       ) {
-        dispatch(showToast({ message: 'Invalid 15-character GSTIN format', type: 'error' }));
+        dispatch(showToast({ message: tr('The GSTIN is not correct. It has 15 characters.'), type: 'error' }));
         return;
       }
       try {
@@ -116,10 +119,18 @@ export default function LoginPage() {
           gstin: cleanGstin,
           password,
         });
-        await clearAllLocalData();
-        if (data?.token) {
-          localStorage.setItem('sd_token', data.token);
+        if (data?.pendingApproval) {
+          setMode('login');
+          setPassword('');
+          dispatch(showToast({ message: data.message, type: 'success' }));
+          return;
         }
+        if (!(await prepareDeviceForShop(data.shop.businessId, confirmDiscard))) {
+          setMode('login');
+          dispatch(showToast({ message: tr('Shop created. Sign in when this device is free.'), type: 'info' }));
+          return;
+        }
+        localStorage.setItem('sd_token', data.token);
         const registeredShop = {
           ...DEFAULT_SHOP,
           ...(data?.shop || {}),
@@ -143,47 +154,22 @@ export default function LoginPage() {
         );
         dispatch(
           showToast({
-            message: 'Account created! Complete your shop details to finish registration.',
+            message: tr('Account created. Now fill in your shop details.'),
             type: 'success',
           })
         );
         navigate('/setup');
         return;
       } catch (err) {
-        if (err.response?.data?.message) {
-          dispatch(showToast({ message: err.response.data.message, type: 'error' }));
-          return;
-        }
-        // Backend unreachable -> offline local fallback -> continue to setup wizard
-        localStorage.removeItem('sd_token');
-        await clearAllLocalData();
-        const localShop = {
-          ...DEFAULT_SHOP,
-          id: 'shop-demo-1',
-          name: shopName.trim(),
-          phone: cleanPhone,
-          gstin: cleanGstin,
-          setupCompleted: false,
-        };
-        await db.shopProfile.put(localShop);
-        dispatch(setShopProfile(localShop));
-        dispatch(
-          loginSuccess({
-            user: {
-              id: 'user-owner-local',
-              name: ownerName.trim(),
-              phone: cleanPhone,
-              role: 'owner',
-            },
-          })
-        );
+        // A shop has to exist on the server, otherwise nobody could ever sign in to it again
         dispatch(
           showToast({
-            message: 'Shop created locally! Complete your shop setup next.',
-            type: 'success',
+            message:
+              err.response?.data?.message ||
+              tr('Could not connect. A new shop needs the internet.'),
+            type: 'error',
           })
         );
-        navigate('/setup');
         return;
       }
     }
@@ -191,59 +177,27 @@ export default function LoginPage() {
     // Login mode
     try {
       const { data } = await authApi.login({ phone: phone.trim(), password });
+      if (!(await prepareDeviceForShop(data.shop?.businessId, confirmDiscard))) return;
       localStorage.setItem('sd_token', data.token);
-      await clearAllLocalData();
-      const cloudShop = { ...DEFAULT_SHOP, ...data.shop, id: 'shop-demo-1' };
+      const cloudShop = { ...DEFAULT_SHOP, ...data.shop, id: SHOP_ROW_ID };
       await db.shopProfile.put(cloudShop);
-      try {
-        const [prodRes, billRes, custRes] = await Promise.all([
-          productApi.list({ limit: 500 }),
-          billApi.list(),
-          customerApi.list(),
-        ]);
-        if (prodRes.data?.items?.length) {
-          await db.products.clear();
-          const mappedProds = prodRes.data.items.map((p) => ({ ...p, id: p.clientId || p._id }));
-          await db.products.bulkPut(mappedProds);
-        }
-        if (billRes.data?.bills?.length) {
-          const mappedBills = billRes.data.bills.map((b) => ({
-            ...b,
-            id: b._id,
-            createdAt: b.clientCreatedAt || b.createdAt,
-            syncStatus: 'synced',
-          }));
-          await db.bills.bulkPut(mappedBills);
-        }
-        if (custRes.data?.customers?.length) {
-          const mappedCusts = custRes.data.customers.map((c) => ({ ...c, id: c._id }));
-          await db.customers.bulkPut(mappedCusts);
-        }
-      } catch {
-        // ignore hydrate error
-      }
-      dispatch(setShopProfile(cloudShop));
+      // Load the shop's data, but let a slow connection finish it in the background
+      await Promise.race([
+        pullLatestFromCloud().catch(() => {}),
+        new Promise((resolve) => setTimeout(resolve, 10000)),
+      ]);
+      dispatch(setShopProfile((await db.shopProfile.get(SHOP_ROW_ID)) || cloudShop));
       dispatch(loginSuccess({ user: data.user }));
-      dispatch(showToast({ message: `Signed in to ${cloudShop.name}`, type: 'success' }));
+      dispatch(showToast({ message: tr('Signed in to {0}', cloudShop.name), type: 'success' }));
       const isOwner = (data.user?.role || 'owner') === 'owner';
-      navigate(cloudShop.setupCompleted ? (isOwner ? '/dashboard' : '/pos') : '/setup');
+      if (!isOwner) navigate('/pos'); // only the owner can complete shop setup
+      else navigate(cloudShop.setupCompleted ? '/dashboard' : '/setup');
     } catch (err) {
-      localStorage.removeItem('sd_token');
       const msg =
         err.response?.data?.message ||
-        'Cannot connect to server. Check your internet or backend API URL.';
+        tr('Could not connect. Check your internet.');
       dispatch(showToast({ message: msg, type: 'error' }));
     }
-  }
-
-  function quickDemoLogin(role) {
-    localStorage.removeItem('sd_token');
-    finishAuth({
-      id: role === 'owner' ? 'user-owner-1' : 'user-cashier-1',
-      name: role === 'owner' ? 'Rajesh Gupta (Owner)' : 'Amit Kumar (Cashier)',
-      phone: role === 'owner' ? '9876543210' : '9811002233',
-      role,
-    });
   }
 
   return (
@@ -256,10 +210,10 @@ export default function LoginPage() {
             </div>
             <div>
               <h1 className="text-xl font-extrabold tracking-tight text-slate-900 dark:text-white">
-                SmartDukaan POS
+                {tr('SmartDukaan')}
               </h1>
               <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
-                {lang === 'hi' ? 'तेज़ ऑफ़लाइन किराना बिलिंग' : 'Fast Offline-First Kirana Billing'}
+                {tr('Easy billing for your shop, even without internet')}
               </p>
             </div>
           </div>
@@ -289,7 +243,7 @@ export default function LoginPage() {
                     : 'text-slate-500 dark:text-slate-400'
                 }`}
               >
-                {lang === 'hi' ? 'लॉगिन' : 'Login'}
+                {tr('Sign In')}
               </button>
               <button
                 type="button"
@@ -300,7 +254,7 @@ export default function LoginPage() {
                     : 'text-slate-500 dark:text-slate-400'
                 }`}
               >
-                {lang === 'hi' ? 'नया रजिस्टर' : 'Register Shop'}
+                {tr('New Shop')}
               </button>
             </div>
           )}
@@ -309,14 +263,14 @@ export default function LoginPage() {
             <form onSubmit={handleSubmit} className="space-y-4">
               <div className="flex items-center gap-2 text-slate-900 dark:text-white font-bold text-lg">
                 <KeyRound className="h-5 w-5 text-teal-600" />
-                Reset Password
+                {tr('New password')}
               </div>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Enter your registered mobile number to receive a password reset OTP.
+                {tr('Enter the mobile number you sign in with.')}
               </p>
               <div>
                 <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1.5">
-                  Mobile Number
+                  {tr('Mobile Number')}
                 </label>
                 <div className="relative">
                   <Phone className="absolute left-3.5 top-3 h-4 w-4 text-slate-400" />
@@ -325,7 +279,7 @@ export default function LoginPage() {
                     value={phone}
                     onChange={(e) => setPhone(e.target.value)}
                     className="w-full rounded-xl border border-slate-200 bg-slate-50 py-2.5 pl-10 pr-4 text-sm font-medium focus:border-teal-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800"
-                    placeholder="10-digit mobile number"
+                    placeholder={tr('10-digit mobile number')}
                   />
                 </div>
               </div>
@@ -333,12 +287,12 @@ export default function LoginPage() {
                 <div className="space-y-3">
                   {devOtpHint && (
                     <p className="rounded-xl bg-emerald-50 p-3 text-xs font-medium text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300">
-                      Dev OTP: <strong className="font-mono">{devOtpHint}</strong> (valid 10 mins)
+                      {tr('Dev OTP:')}{' '}<strong className="font-mono">{devOtpHint}</strong>{' '}{tr('(works for 10 minutes)')}
                     </p>
                   )}
                   <div>
                     <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                      6-Digit OTP
+                      {tr('6-Digit OTP')}
                     </label>
                     <input
                       type="text"
@@ -352,7 +306,7 @@ export default function LoginPage() {
                   </div>
                   <div>
                     <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                      New Password (min 6 chars)
+                      {tr('New password (6 letters or more)')}
                     </label>
                     <input
                       type={showPassword ? 'text' : 'password'}
@@ -368,9 +322,10 @@ export default function LoginPage() {
               )}
               <button
                 type="submit"
+                disabled={busy}
                 className="w-full rounded-xl bg-teal-600 py-3 text-sm font-bold text-white shadow-sm hover:bg-teal-700 transition"
               >
-                {resetSent ? 'Verify OTP & Reset Password' : 'Send Reset OTP'}
+                {resetSent ? tr('Save new password') : tr('Send OTP')}
               </button>
               <button
                 type="button"
@@ -382,7 +337,7 @@ export default function LoginPage() {
                 }}
                 className="w-full text-center text-xs font-semibold text-teal-600 hover:underline"
               >
-                Back to Login
+                {tr('Back to Login')}
               </button>
             </form>
           ) : (
@@ -391,7 +346,7 @@ export default function LoginPage() {
                 <>
                   <div>
                     <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1.5">
-                      Owner Name
+                      {tr('Owner Name')}
                     </label>
                     <div className="relative">
                       <User className="absolute left-3.5 top-3 h-4 w-4 text-slate-400" />
@@ -399,14 +354,14 @@ export default function LoginPage() {
                         type="text"
                         value={ownerName}
                         onChange={(e) => setOwnerName(e.target.value)}
-                        placeholder="e.g. Rajesh Gupta"
+                        placeholder={tr('e.g. Rajesh Gupta')}
                         className="w-full rounded-xl border border-slate-200 bg-slate-50 py-2.5 pl-10 pr-4 text-sm focus:border-teal-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800"
                       />
                     </div>
                   </div>
                   <div>
                     <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1.5">
-                      Shop / Kirana Name
+                      {tr('Shop Name')}
                     </label>
                     <div className="relative">
                       <Store className="absolute left-3.5 top-3 h-4 w-4 text-slate-400" />
@@ -414,14 +369,14 @@ export default function LoginPage() {
                         type="text"
                         value={shopName}
                         onChange={(e) => setShopName(e.target.value)}
-                        placeholder="e.g. Shri Ganesh Kirana"
+                        placeholder={tr('e.g. Shri Ganesh Kirana')}
                         className="w-full rounded-xl border border-slate-200 bg-slate-50 py-2.5 pl-10 pr-4 text-sm focus:border-teal-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800"
                       />
                     </div>
                   </div>
                   <div>
                     <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1.5">
-                      GSTIN (Optional — Unique per shop)
+                      {tr('GSTIN (Optional)')}
                     </label>
                     <input
                       type="text"
@@ -437,7 +392,7 @@ export default function LoginPage() {
 
               <div>
                 <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1.5">
-                  Mobile Number
+                  {tr('Mobile Number')}
                 </label>
                 <div className="relative">
                   <Phone className="absolute left-3.5 top-3 h-4 w-4 text-slate-400" />
@@ -454,7 +409,7 @@ export default function LoginPage() {
               <div>
                 <div className="flex items-center justify-between mb-1.5">
                   <label className="text-xs font-semibold text-slate-600 dark:text-slate-300">
-                    Password / PIN
+                    {tr('Password')}
                   </label>
                   {mode === 'login' && (
                     <button
@@ -462,7 +417,7 @@ export default function LoginPage() {
                       onClick={() => setMode('forgot')}
                       className="text-xs font-semibold text-teal-600 hover:underline"
                     >
-                      Forgot?
+                      {tr('Forgot password?')}
                     </button>
                   )}
                 </div>
@@ -478,7 +433,7 @@ export default function LoginPage() {
                   <button
                     type="button"
                     onClick={() => setShowPassword((v) => !v)}
-                    aria-label={showPassword ? 'Hide password' : 'Show password'}
+                    aria-label={showPassword ? tr('Hide password') : tr('Show password')}
                     className="absolute right-3 top-2.5 rounded-lg p-0.5 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
                   >
                     {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
@@ -488,9 +443,10 @@ export default function LoginPage() {
 
               <button
                 type="submit"
-                className="w-full flex items-center justify-center gap-2 rounded-xl bg-teal-600 py-3.5 text-sm font-bold text-white shadow-md hover:bg-teal-700 active:scale-[0.99] transition"
+                disabled={busy}
+                className="w-full flex items-center justify-center gap-2 rounded-xl bg-teal-600 py-3.5 text-sm font-bold text-white shadow-md hover:bg-teal-700 active:scale-[0.99] transition disabled:opacity-60"
               >
-                {mode === 'login' ? 'Sign In to POS' : 'Create Shop & Continue'}
+                {busy ? tr('Please wait...') : mode === 'login' ? tr('Sign In') : tr('Create Shop')}
                 <ArrowRight className="h-4 w-4" />
               </button>
             </form>

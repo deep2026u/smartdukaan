@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useDispatch, useSelector } from 'react-redux';
+import { Link } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   Search,
@@ -16,12 +17,18 @@ import {
   Scale,
   Tag,
 } from 'lucide-react';
-import { db } from '../services/db';
-import { billApi, productApi } from '../services/api';
+import {
+  countPending,
+  createLocalBill,
+  db,
+  queueChange,
+  syncPendingBillsToServer,
+  uploadNow,
+} from '../services/db';
 import { lookupExternalBarcode } from '../services/barcodeLookup';
 import { PRODUCT_CATEGORIES } from '../utils/demoData';
-import { formatINR, generateInvoiceNumber } from '../utils/formatters';
-import { t } from '../utils/i18n';
+import { formatINR } from '../utils/formatters';
+import { t, tr } from '../utils/i18n';
 import {
   addPackedItem,
   addLooseItem,
@@ -37,7 +44,6 @@ import {
   restoreHeldBill,
   computeCartTotals,
 } from '../store/posSlice';
-import { setShopProfile } from '../store/authSlice';
 import { setPendingSyncCount, showToast } from '../store/uiSlice';
 import BarcodeScannerModal from '../components/pos/BarcodeScannerModal';
 import LooseWeightModal from '../components/pos/LooseWeightModal';
@@ -50,7 +56,6 @@ import ProductFormModal from '../components/products/ProductFormModal';
 export default function PosBillingPage() {
   const dispatch = useDispatch();
   const lang = useSelector((s) => s.ui.lang);
-  const isOnline = useSelector((s) => s.ui.isOnline);
   const shop = useSelector((s) => s.auth.shop);
   const user = useSelector((s) => s.auth.user);
   const pos = useSelector((s) => s.pos);
@@ -73,6 +78,11 @@ export default function PosBillingPage() {
   const [completedBill, setCompletedBill] = useState(null);
   const [editingItemDiscId, setEditingItemDiscId] = useState(null);
   const [scannedNewProduct, setScannedNewProduct] = useState(null);
+  const savingBill = useRef(false);
+
+  const canManageProducts =
+    (user?.role || 'owner') === 'owner' || Boolean(user?.permissions?.canManageProducts);
+  const canBill = (user?.role || 'owner') === 'owner' || user?.permissions?.canBill !== false;
 
   async function loadData() {
     const [allProds, allHeld] = await Promise.all([
@@ -85,6 +95,8 @@ export default function PosBillingPage() {
 
   useEffect(() => {
     loadData();
+    window.addEventListener('sd:data-updated', loadData);
+    return () => window.removeEventListener('sd:data-updated', loadData);
   }, []);
 
   useEffect(() => {
@@ -115,27 +127,30 @@ export default function PosBillingPage() {
     });
   }, [products, category, debouncedSearch]);
 
+  /** Returns true when the item went straight into the cart. */
   function handleProductTap(product) {
     const avail = Number(product.stock || 0);
     if (avail <= 0) {
-      dispatch(showToast({ message: `${product.name} is out of stock!`, type: 'error' }));
-      return;
+      dispatch(showToast({ message: tr('{0} is finished. Add stock first.', product.name), type: 'error' }));
+      return false;
     }
     if (product.isLoose) {
       setEditingLineId(null);
       setLooseProduct(product);
+      return false;
     } else {
       const existing = pos.items.find((i) => i.productId === product.id && !i.isLoose);
       if (existing && existing.qty >= avail) {
         dispatch(
           showToast({
-            message: `Only ${avail} ${product.unit || 'pcs'} of ${product.name} available in stock!`,
+            message: tr('Only {0} {1} of {2} left', avail, product.unit || 'pcs', product.name),
             type: 'error',
           })
         );
-        return;
+        return false;
       }
       dispatch(addPackedItem(product));
+      return true;
     }
   }
 
@@ -146,7 +161,7 @@ export default function PosBillingPage() {
       if (avail !== undefined && item.qty >= avail) {
         dispatch(
           showToast({
-            message: `Only ${avail} ${item.unit || 'pcs'} of ${item.name} available in stock!`,
+            message: tr('Only {0} {1} of {2} left', avail, item.unit || 'pcs', item.name),
             type: 'error',
           })
         );
@@ -157,6 +172,12 @@ export default function PosBillingPage() {
   }
 
   function handleOpenCheckout() {
+    if (!canBill) {
+      dispatch(
+        showToast({ message: tr('Billing is turned off for your login. Ask the shop owner.'), type: 'error' })
+      );
+      return;
+    }
     for (const item of pos.items) {
       if (item.isManual) continue;
       const prod = products.find((p) => p.id === item.productId);
@@ -166,7 +187,7 @@ export default function PosBillingPage() {
       if (avail <= 0 || reqQty > avail) {
         dispatch(
           showToast({
-            message: `${item.name} exceeds available stock (${avail} ${prod.unit || 'pcs'})!`,
+            message: tr('Only {1} {2} of {0} left', item.name, avail, prod.unit || 'pcs'),
             type: 'error',
           })
         );
@@ -183,7 +204,7 @@ export default function PosBillingPage() {
       products.find((p) => p.sku?.toLowerCase() === clean.toLowerCase());
 
     if (!match) {
-      dispatch(showToast({ message: `New barcode ${clean} — looking up product...`, type: 'info' }));
+      dispatch(showToast({ message: tr('New barcode {0}. Looking for its name...', clean), type: 'info' }));
       const external = await lookupExternalBarcode(clean);
       setScannedNewProduct({
         barcode: clean,
@@ -193,10 +214,10 @@ export default function PosBillingPage() {
       });
       return;
     }
-    handleProductTap(match);
+    if (!handleProductTap(match)) return;
     dispatch(
       showToast({
-        message: `Added ${lang === 'hi' ? match.nameHi || match.name : match.name} (${formatINR(match.sellingPrice)})`,
+        message: tr('Added {0} ({1})', lang === 'hi' ? match.nameHi || match.name : match.name, formatINR(match.sellingPrice)),
         type: 'success',
       })
     );
@@ -204,19 +225,17 @@ export default function PosBillingPage() {
 
   async function handleSaveScannedProduct(product) {
     const saved = { ...product, clientId: product.id };
-    if (localStorage.getItem('sd_token')) {
-      try {
-        const { data } = await productApi.save(saved);
-        if (data?.product?._id) saved._id = data.product._id;
-      } catch {
-        // offline fallback
-      }
-    }
     await db.products.put(saved);
+    await queueChange('productSave', saved);
     await loadData();
+    const problem = await uploadNow();
+    if (problem) {
+      dispatch(showToast({ message: problem, type: 'error' }));
+      return;
+    }
     dispatch(
       showToast({
-        message: `${saved.name} saved to Products! Scan barcode again to add to bill.`,
+        message: tr('{0} saved. Scan it again to add it to the bill.', saved.name),
         type: 'success',
       })
     );
@@ -244,7 +263,7 @@ export default function PosBillingPage() {
     const heldRecord = {
       id: `held-${Date.now()}`,
       createdAt: new Date().toISOString(),
-      label: pos.customer?.name || `Cart (${pos.items.length} items)`,
+      label: pos.customer?.name || tr('Bill ({0} items)', pos.items.length),
       items: pos.items,
       billDiscountType: pos.billDiscountType,
       billDiscountValue: pos.billDiscountValue,
@@ -255,15 +274,17 @@ export default function PosBillingPage() {
     dispatch(clearCart());
     setMobileCartOpen(false);
     await loadData();
-    dispatch(showToast({ message: 'Bill put on hold', type: 'info' }));
+    dispatch(showToast({ message: tr('Bill kept aside'), type: 'info' }));
   }
 
   async function handleResumeHeld(held) {
+    // Park what is in the cart now instead of throwing it away
+    if (pos.items.length > 0) await handleHoldBill();
     await db.heldBills.delete(held.id);
     dispatch(restoreHeldBill(held));
     setHeldOpen(false);
     await loadData();
-    dispatch(showToast({ message: 'Held bill resumed', type: 'success' }));
+    dispatch(showToast({ message: tr('Bill opened again'), type: 'success' }));
   }
 
   async function handleDeleteHeld(id) {
@@ -272,120 +293,41 @@ export default function PosBillingPage() {
   }
 
   async function handleCompleteBill(payment) {
-    const currentSeq = Number(shop?.invoiceSeq || 1);
-    const prefix =
-      (user?.role || 'owner') === 'owner' ? 'OWNER' : user?.assignedCounter || 'C1';
-    const invoiceNumber = generateInvoiceNumber(prefix, currentSeq);
-    const clientTxnId = `txn-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-
-    const hasToken = Boolean(localStorage.getItem('sd_token'));
-
-    const billRecord = {
-      id: `bill-${Date.now()}`,
-      clientTxnId,
-      invoiceNumber,
-      counterCode: prefix,
-      createdAt: new Date().toISOString(),
-      customer: pos.customer,
-      items: totals.items,
-      subtotal: totals.subtotal,
-      itemDiscountTotal: totals.itemDiscountTotal,
-      billDiscountAmount: totals.billDiscountAmount,
-      gstTotal: totals.gstTotal,
-      grandTotal: totals.grandTotal,
-      payment,
-      status: 'completed',
-      syncStatus: 'pending',
-      syncedAt: null,
-    };
-
-    // 1. Always save locally first (pending) so bills are never lost
-    await db.transaction(
-      'rw',
-      db.bills,
-      db.products,
-      db.shopProfile,
-      db.customers,
-      db.udhaarTransactions,
-      async () => {
-        await db.bills.put(billRecord);
-
-        for (const item of totals.items) {
-          if (item.isManual) continue;
-          const prod = await db.products.get(item.productId);
-          if (prod) {
-            const deduct = item.isLoose ? item.weightGrams / 1000 : item.qty;
-            const nextStock = Math.max(0, Math.round((Number(prod.stock) - deduct) * 100) / 100);
-            await db.products.update(prod.id, { stock: nextStock });
-          }
-        }
-
-        const rawPhone = (pos.customer?.phone || '').replace(/\D/g, '');
-        if (rawPhone.length >= 10) {
-          const cleanPhone = rawPhone.slice(-10);
-          const isUdhaar = payment.mode === 'udhaar';
-          let cust = await db.customers.where('phone').equals(cleanPhone).first();
-          const nowIso = new Date().toISOString();
-          const cleanName = pos.customer?.name?.trim();
-          if (!cust) {
-            cust = {
-              id: `cust-${Date.now()}`,
-              name: cleanName || 'Customer',
-              phone: cleanPhone,
-              udhaarBalance: isUdhaar ? totals.grandTotal : 0,
-              createdAt: nowIso,
-            };
-          } else {
-            cust = {
-              ...cust,
-              name: cleanName && cleanName !== 'Walk-in Customer' ? cleanName : cust.name,
-              udhaarBalance: isUdhaar
-                ? Math.round((Number(cust.udhaarBalance || 0) + totals.grandTotal) * 100) / 100
-                : Number(cust.udhaarBalance || 0),
-            };
-          }
-          await db.customers.put(cust);
-          if (isUdhaar) {
-            await db.udhaarTransactions.put({
-              id: `udh-${Date.now()}`,
-              customerId: cust.id,
-              type: 'credit',
-              amount: totals.grandTotal,
-              mode: 'udhaar',
-              note: `Bill ${invoiceNumber}`,
-              createdAt: nowIso,
-            });
-          }
-        }
-
-        if (shop) {
-          const nextShop = { ...shop, invoiceSeq: currentSeq + 1 };
-          await db.shopProfile.put(nextShop);
-          dispatch(setShopProfile(nextShop));
-        }
-      }
-    );
-
-    // 2. Push to MongoDB and mark synced ONLY after server confirms
-    if (hasToken && isOnline) {
-      try {
-        await billApi.syncBatch([billRecord]);
-        const syncedAt = new Date().toISOString();
-        await db.bills.update(billRecord.id, { syncStatus: 'synced', syncedAt });
-        billRecord.syncStatus = 'synced';
-        billRecord.syncedAt = syncedAt;
-      } catch {
-        // Remains 'pending' in IndexedDB for automatic retry
-      }
+    // A double tap must not make two bills
+    if (savingBill.current) return;
+    savingBill.current = true;
+    try {
+      const bill = await createLocalBill({
+        totals,
+        customer: pos.customer,
+        payment,
+        counterCode: (user?.role || 'owner') === 'owner' ? 'OWNER' : user?.assignedCounter || 'C1',
+      });
+      dispatch(clearCart());
+      setCheckoutOpen(false);
+      setMobileCartOpen(false);
+      setCompletedBill(bill);
+      dispatch(setPendingSyncCount(await countPending()));
+      await loadData();
+      uploadBill(bill);
+    } catch (err) {
+      console.error(err);
+      dispatch(
+        showToast({ message: tr('The bill was not saved. Please try again.'), type: 'error' })
+      );
+    } finally {
+      savingBill.current = false;
     }
+  }
 
-    const pendingCount = await db.bills.where('syncStatus').equals('pending').count();
-    dispatch(setPendingSyncCount(pendingCount));
-    dispatch(clearCart());
-    setCheckoutOpen(false);
-    setMobileCartOpen(false);
-    setCompletedBill(billRecord);
-    await loadData();
+  /** Runs behind the receipt so the next customer never waits for the network. */
+  async function uploadBill(bill) {
+    await syncPendingBillsToServer().catch(() => {});
+    const saved = await db.bills.get(bill.id);
+    if (saved?.syncStatus === 'synced') {
+      setCompletedBill((shown) => (shown?.id === bill.id ? saved : shown));
+    }
+    dispatch(setPendingSyncCount(await countPending()));
   }
 
   // Reusable Cart Panel Content (Desktop Sidebar & Mobile Sheet)
@@ -409,7 +351,7 @@ export default function PosBillingPage() {
               <Clock className="h-3.5 w-3.5 text-amber-500" />
               {t(lang, 'heldBills')}
               {heldBills.length > 0 && (
-                <span className="ml-0.5 rounded-full bg-amber-500 px-1.5 text-[10px] text-white">
+                <span className="ml-0.5 rounded-full bg-amber-500 px-1.5 text-xs text-white">
                   {heldBills.length}
                 </span>
               )}
@@ -417,7 +359,9 @@ export default function PosBillingPage() {
             {pos.items.length > 0 && (
               <button
                 type="button"
-                onClick={() => dispatch(clearCart())}
+                onClick={() => {
+                  if (window.confirm(tr('Remove all items from this bill?'))) dispatch(clearCart());
+                }}
                 className="rounded-xl p-1.5 text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40"
                 title={t(lang, 'clearCart')}
               >
@@ -452,14 +396,26 @@ export default function PosBillingPage() {
                     <p className="text-sm font-bold text-slate-900 dark:text-white leading-snug">
                       {item.emoji} {lang === 'hi' ? item.nameHi || item.name : item.name}
                     </p>
-                    <p className="text-xs text-slate-500 mt-0.5">
-                      {formatINR(item.sellingPrice)} / {item.isLoose ? 'kg' : item.unit}
-                      {item.gstPercent > 0 && ` • GST ${item.gstPercent}%`}
+                    <div className="flex items-center gap-1 text-xs text-slate-500 mt-0.5">
+                      <span>{formatINR(item.sellingPrice)} / {item.isLoose ? 'kg' : item.unit}</span>
+                      {item.itemDiscount > 0 && (
+                        <span className="text-emerald-600 dark:text-emerald-400">-₹{item.itemDiscount}</span>
+                      )}
+                      {item.gstPercent > 0 && (
+                        <span>{'• '}{tr('GST {0}%', item.gstPercent)}</span>
+                      )}
+                    </div>
+                  </div>
+                  <div className="text-right shrink-0">
+                    <p className="text-sm font-extrabold text-slate-900 dark:text-white">
+                      {formatINR(item.lineTotal)}
+                    </p>
+                    <p className="text-xs text-slate-500">
+                      {item.qty > 1 ? `×${item.qty}` : ''}
+                      {item.itemDiscount > 0 && ` ${tr('• Discount: -₹{0}', item.itemDiscount)}`}
+                      {item.gstAmount > 0 && ` ${tr('• GST: ₹{0}', item.gstAmount)}`}
                     </p>
                   </div>
-                  <p className="text-sm font-extrabold text-slate-900 dark:text-white shrink-0">
-                    {formatINR(item.lineTotal)}
-                  </p>
                 </div>
 
                 <div className="mt-2.5 flex items-center justify-between gap-2">
@@ -480,7 +436,7 @@ export default function PosBillingPage() {
                     >
                       <Scale className="h-3.5 w-3.5" />
                       {item.weightGrams >= 1000
-                        ? `${(item.weightGrams / 1000).toFixed(2)} kg`
+                        ? tr('{0} kg', (item.weightGrams / 1000).toFixed(2))
                         : `${item.weightGrams} g`}
                     </button>
                   ) : (
@@ -511,14 +467,14 @@ export default function PosBillingPage() {
                           editingItemDiscId === item.lineId ? null : item.lineId
                         )
                       }
-                      className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-semibold ${
+                      className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-semibold ${
                         item.itemDiscount > 0
                           ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300'
                           : 'text-slate-500 hover:bg-slate-200/70 dark:hover:bg-slate-700'
                       }`}
                     >
                       <Tag className="h-3 w-3" />
-                      {item.itemDiscount > 0 ? `-₹${item.itemDiscount}` : 'Disc'}
+                      {item.itemDiscount > 0 ? `-₹${item.itemDiscount}` : tr('Discount')}
                     </button>
                     <button
                       type="button"
@@ -532,7 +488,7 @@ export default function PosBillingPage() {
 
                 {editingItemDiscId === item.lineId && (
                   <div className="mt-2 flex items-center gap-2 pt-2 border-t border-slate-200 dark:border-slate-700">
-                    <span className="text-[11px] font-semibold text-slate-500">Item Disc (₹):</span>
+                    <span className="text-xs font-semibold text-slate-500">{tr('Discount (₹):')}</span>
                     <input
                       type="number"
                       min={0}
@@ -558,7 +514,7 @@ export default function PosBillingPage() {
           <div className="flex items-center justify-between gap-2 rounded-xl border border-slate-200/80 bg-white px-3 py-2 dark:border-slate-800 dark:bg-slate-800/70">
             <span className="text-xs font-bold text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
               <ShoppingBag className="h-3.5 w-3.5 text-teal-600" />
-              Carry Bag
+              {tr('Carry Bag')}
             </span>
             <div className="flex items-center gap-1.5">
               {[5, 10].map((bagPrice) => (
@@ -589,7 +545,7 @@ export default function PosBillingPage() {
                     onClick={() =>
                       dispatch(setBillDiscount({ type, value: pos.billDiscountValue }))
                     }
-                    className={`rounded-md px-2 py-0.5 text-[11px] font-bold ${
+                    className={`rounded-md px-2 py-0.5 text-xs font-bold ${
                       pos.billDiscountType === type
                         ? 'bg-teal-600 text-white'
                         : 'text-slate-500'
@@ -621,7 +577,7 @@ export default function PosBillingPage() {
             </div>
             {(totals.itemDiscountTotal > 0 || totals.billDiscountAmount > 0) && (
               <div className="flex justify-between text-emerald-600 font-semibold">
-                <span>Total Discount</span>
+                <span>{tr('Total Discount')}</span>
                 <span>-{formatINR(totals.itemDiscountTotal + totals.billDiscountAmount)}</span>
               </div>
             )}
@@ -730,7 +686,25 @@ export default function PosBillingPage() {
         <div className="flex-1 overflow-y-auto p-3 sm:p-4 pb-28 lg:pb-4">
           {filteredProducts.length === 0 ? (
             <div className="py-16 text-center text-slate-400">
-              <p className="text-sm font-medium">No matching products found.</p>
+              {products.length === 0 ? (
+                <>
+                  <p className="text-sm font-semibold text-slate-600 dark:text-slate-300">
+                    {tr('You have not added any products yet.')}
+                  </p>
+                  {canManageProducts ? (
+                    <Link
+                      to="/products"
+                      className="mt-3 inline-block rounded-xl bg-teal-600 px-5 py-2.5 text-sm font-bold text-white hover:bg-teal-700"
+                    >
+                      {tr('Add Product')}
+                    </Link>
+                  ) : (
+                    <p className="text-sm">{tr('Ask the shop owner to add products.')}</p>
+                  )}
+                </>
+              ) : (
+                <p className="text-sm font-medium">{tr('No product found. Check the name, or use Quick Item.')}</p>
+              )}
             </div>
           ) : (
             <>
@@ -755,12 +729,12 @@ export default function PosBillingPage() {
                     }`}
                   >
                     {cartItem && (
-                      <span className="absolute -top-2 -right-2 z-10 rounded-full bg-teal-600 px-2 py-0.5 text-[10px] font-extrabold text-white shadow-sm">
+                      <span className="absolute -top-2 -right-2 z-10 rounded-full bg-teal-600 px-2 py-0.5 text-xs font-extrabold text-white shadow-sm">
                         {cartItem.isLoose
                           ? cartItem.weightGrams >= 1000
-                            ? `${(cartItem.weightGrams / 1000).toFixed(1)}kg`
+                            ? tr('{0}kg', (cartItem.weightGrams / 1000).toFixed(1))
                             : `${cartItem.weightGrams}g`
-                          : `${cartItem.qty} in cart`}
+                          : tr('{0} in bill', cartItem.qty)}
                       </span>
                     )}
                     <div>
@@ -778,22 +752,22 @@ export default function PosBillingPage() {
                         )}
                         <div className="flex flex-col items-end gap-1">
                           {product.isLoose && (
-                            <span className="rounded-md bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
+                            <span className="rounded-md bg-amber-100 px-1.5 py-0.5 text-xs font-bold text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
                               {t(lang, 'looseItem')}
                             </span>
                           )}
                           <span
-                            className={`rounded-md px-1.5 py-0.5 text-[10px] font-semibold ${
+                            className={`rounded-md px-1.5 py-0.5 text-xs font-semibold ${
                               isLow
                                 ? 'bg-rose-50 text-rose-600 dark:bg-rose-950/50 dark:text-rose-300'
                                 : 'bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400'
                             }`}
                           >
-                            {product.stock} {product.unit}
+                            {product.stock} {tr(product.unit || '')}
                           </span>
                           {mrpSave > 0 && (
-                            <span className="rounded-md bg-emerald-50 px-1.5 py-0.5 text-[10px] font-bold text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300">
-                              Save ₹{mrpSave}
+                            <span className="rounded-md bg-emerald-50 px-1.5 py-0.5 text-xs font-bold text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300">
+                              {tr('₹{0} off', mrpSave)}
                             </span>
                           )}
                         </div>
@@ -804,24 +778,41 @@ export default function PosBillingPage() {
                       </h3>
                     </div>
 
-                    <div className="mt-3 flex items-baseline justify-between">
-                      <div>
+                    <div className="mt-3 rounded-xl border border-slate-200 bg-slate-50 p-2 dark:border-slate-700 dark:bg-slate-800/50">
+                      <div className="flex items-baseline justify-between gap-1">
                         <span className="text-sm sm:text-base font-extrabold text-teal-600 dark:text-teal-400">
                           {formatINR(product.sellingPrice)}
                         </span>
                         {product.isLoose && (
-                          <span className="text-[10px] font-semibold text-slate-400">/kg</span>
+                          <span className="text-xs font-semibold text-slate-400">{tr('/kg')}</span>
                         )}
                         {product.mrp > product.sellingPrice && (
-                          <span className="ml-1.5 text-[11px] text-slate-400 line-through">
-                            {formatINR(product.mrp)}
+                          <span className="ml-1 text-xs text-slate-400 line-through">
+                            M.R.P. {formatINR(product.mrp)}
                           </span>
                         )}
                       </div>
-                      <span className="flex h-7 w-7 items-center justify-center rounded-xl bg-teal-50 text-teal-600 group-hover:bg-teal-600 group-hover:text-white transition dark:bg-teal-950/60 dark:text-teal-300">
-                        <Plus className="h-4 w-4" />
-                      </span>
+                      {product.mrp > product.sellingPrice && (
+                        <div className="flex justify-between mt-0.5">
+                          <span className="text-xs text-emerald-600 font-bold dark:text-emerald-400">
+                            {tr('₹{0} below MRP', Math.round(product.mrp - product.sellingPrice))}
+                          </span>
+                          <span className="text-xs text-slate-500">
+                            {tr('GST {0}%', product.gstPercent || 0)}
+                          </span>
+                        </div>
+                      )}
+                      {product.mrp <= product.sellingPrice && (
+                        <div className="flex justify-between mt-0.5">
+                          <span className="text-xs text-slate-500">
+                            {tr('GST {0}%', product.gstPercent || 0)}
+                          </span>
+                        </div>
+                      )}
                     </div>
+                    <span className="flex h-7 w-7 items-center justify-center rounded-xl bg-teal-50 text-teal-600 group-hover:bg-teal-600 group-hover:text-white transition dark:bg-teal-950/60 dark:text-teal-300">
+                      <Plus className="h-4 w-4" />
+                    </span>
                   </motion.button>
                 );
               })}
@@ -833,7 +824,7 @@ export default function PosBillingPage() {
                   onClick={() => setVisibleCount((c) => c + 60)}
                   className="rounded-2xl border border-slate-200 bg-white px-5 py-2.5 text-xs font-bold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
                 >
-                  Show More ({filteredProducts.length - visibleCount} remaining)
+                  {tr('Show more ({0} left)', filteredProducts.length - visibleCount)}
                 </button>
               </div>
             )}
@@ -860,9 +851,9 @@ export default function PosBillingPage() {
             </span>
             <div className="text-left">
               <p className="text-xs font-bold">
-                {pos.items.length === 0 ? t(lang, 'cart') : `${pos.items.length} items in bill`}
+                {pos.items.length === 0 ? t(lang, 'cart') : tr('{0} items in bill', pos.items.length)}
               </p>
-              <p className="text-[10px] text-slate-300">Tap to view & charge</p>
+              <p className="text-xs text-slate-300">{tr('Tap to see the bill')}</p>
             </div>
           </div>
           <div className="flex items-center gap-1.5">
@@ -950,7 +941,7 @@ export default function PosBillingPage() {
         onClose={() => setScannedNewProduct(null)}
         initialProduct={scannedNewProduct}
         onSave={handleSaveScannedProduct}
-        submitLabel="Save to Products"
+        submitLabel={tr('Save to Products')}
       />
     </div>
   );

@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react';
+import { useSelector } from 'react-redux';
 import { motion, AnimatePresence } from 'framer-motion';
 import { QRCodeSVG } from 'qrcode.react';
 import {
@@ -14,7 +15,9 @@ import {
   ShieldAlert,
 } from 'lucide-react';
 import { db } from '../../services/db';
+import { isOwnerUser } from '../../utils/access';
 import { formatINR } from '../../utils/formatters';
+import { tr, useLang } from '../../utils/i18n';
 
 export default function CheckoutModal({
   isOpen,
@@ -25,6 +28,9 @@ export default function CheckoutModal({
   onCustomerChange,
   onCompleteBill,
 }) {
+  useLang();
+  const user = useSelector((s) => s.auth.user);
+  const seesUdhaar = isOwnerUser(user) || Boolean(user?.permissions?.canManageUdhaar);
   const [mode, setMode] = useState('cash'); // 'cash' | 'upi' | 'card' | 'split' | 'udhaar'
   const [cashTendered, setCashTendered] = useState('');
   const [upiConfirmed, setUpiConfirmed] = useState(false);
@@ -50,18 +56,19 @@ export default function CheckoutModal({
   const splitCashNum = Math.min(grandTotal, Math.max(0, Number(splitCash) || 0));
   const splitUpiNum = Math.max(0, Math.round((grandTotal - splitCashNum) * 100) / 100);
 
-  const upiUri = `upi://pay?pa=${encodeURIComponent(
-    shop?.upiId || 'smartdukaan@upi'
-  )}&pn=${encodeURIComponent(shop?.name || 'SmartDukaan')}&am=${
+  const shopUpiId = String(shop?.upiId || '').trim();
+  const upiUri = `upi://pay?pa=${encodeURIComponent(shopUpiId)}&pn=${encodeURIComponent(shop?.name || 'SmartDukaan')}&am=${
     mode === 'split' ? splitUpiNum : grandTotal
   }&cu=INR`;
 
-  const hasValidPhone = (customer.phone || '').replace(/\D/g, '').length >= 10;
+  const phoneDigits = (customer.phone || '').replace(/\D/g, '');
+  const hasValidPhone = phoneDigits.length >= 10;
+  const phoneUnfinished = phoneDigits.length > 0 && !hasValidPhone;
   const hasValidUdhaarCustomer =
     customer.name?.trim().length > 0 && hasValidPhone;
 
   const canComplete =
-    !hasValidPhone
+    phoneUnfinished
       ? false
       : mode === 'cash'
         ? tenderedNum >= grandTotal
@@ -112,11 +119,11 @@ export default function CheckoutModal({
   }
 
   const modes = [
-    { id: 'cash', label: 'Cash', icon: Banknote },
-    { id: 'upi', label: 'UPI QR', icon: QrCode },
-    { id: 'card', label: 'Card', icon: CreditCard },
-    { id: 'split', label: 'Split', icon: Split },
-    { id: 'udhaar', label: 'Udhaar', icon: BookOpen },
+    { id: 'cash', label: tr('Cash'), icon: Banknote },
+    { id: 'upi', label: tr('UPI QR'), icon: QrCode },
+    { id: 'card', label: tr('Card'), icon: CreditCard },
+    { id: 'split', label: tr('Cash + UPI'), icon: Split },
+    { id: 'udhaar', label: tr('Udhaar'), icon: BookOpen },
   ];
 
   return (
@@ -131,7 +138,7 @@ export default function CheckoutModal({
           <div className="flex items-center justify-between mb-4">
             <div>
               <p className="text-xs font-semibold uppercase tracking-wider text-teal-600">
-                Collect Payment
+                {tr('Take Payment')}
               </p>
               <h3 className="text-2xl font-extrabold text-slate-900 dark:text-white">
                 {formatINR(grandTotal)}
@@ -154,7 +161,7 @@ export default function CheckoutModal({
                 type="text"
                 value={customer.name}
                 onChange={(e) => onCustomerChange({ name: e.target.value })}
-                placeholder={mode === 'udhaar' ? 'Customer Name *' : 'Customer Name (Optional)'}
+                placeholder={mode === 'udhaar' ? tr('Customer Name *') : tr('Customer Name (Optional)')}
                 className="w-full rounded-xl border border-slate-200 bg-slate-50 py-2.5 pl-9 pr-3 text-xs font-medium focus:border-teal-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800"
               />
             </div>
@@ -162,14 +169,20 @@ export default function CheckoutModal({
               <Phone className="absolute left-3 top-3 h-4 w-4 text-slate-400" />
               <input
                 type="tel"
-                required
+                inputMode="numeric"
                 value={customer.phone}
                 onChange={(e) => onCustomerChange({ phone: e.target.value })}
-                placeholder="Customer Mobile (10-digit) *"
+                placeholder={mode === 'udhaar' ? tr('Mobile Number (10-digit) *') : tr('Mobile Number (Optional)')}
                 className="w-full rounded-xl border border-slate-200 bg-slate-50 py-2.5 pl-9 pr-3 text-xs font-medium focus:border-teal-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800"
               />
             </div>
           </div>
+
+          {phoneUnfinished && (
+            <p className="-mt-2 mb-3 text-xs font-semibold text-rose-600 dark:text-rose-400">
+              {tr('Enter all 10 digits, or leave the mobile number empty.')}
+            </p>
+          )}
 
           {/* Payment Mode Tabs */}
           <div className="grid grid-cols-5 gap-1.5 mb-4">
@@ -183,7 +196,7 @@ export default function CheckoutModal({
                     setMode(m.id);
                     setUpiConfirmed(false);
                   }}
-                  className={`flex flex-col items-center gap-1 rounded-2xl border py-2.5 text-[11px] font-bold transition ${
+                  className={`flex flex-col items-center gap-1 rounded-2xl border py-2.5 text-xs font-bold transition ${
                     mode === m.id
                       ? m.id === 'udhaar'
                         ? 'border-amber-600 bg-amber-500 text-white shadow-sm'
@@ -202,7 +215,7 @@ export default function CheckoutModal({
           {mode === 'cash' && (
             <div className="space-y-3 rounded-2xl bg-slate-50 p-4 dark:bg-slate-800/60">
               <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300">
-                Cash Received from Customer (₹)
+                {tr('Cash Received from Customer (₹)')}
               </label>
               <input
                 type="number"
@@ -212,33 +225,38 @@ export default function CheckoutModal({
                 className="w-full rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-lg font-extrabold focus:border-teal-500 focus:outline-none dark:border-slate-700 dark:bg-slate-900"
               />
               <div className="flex flex-wrap gap-1.5">
-                {[grandTotal, 100, 200, 500, 2000].map((amt, i) => (
+                {[grandTotal, ...[100, 200, 500, 1000, 2000].filter((note) => note > grandTotal)].map((amt, i) => (
                   <button
                     key={`${amt}-${i}`}
                     type="button"
                     onClick={() => setCashTendered(String(amt))}
                     className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-bold text-slate-700 hover:border-teal-500 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
                   >
-                    {i === 0 ? 'Exact' : formatINR(amt)}
+                    {i === 0 ? tr('Exact') : formatINR(amt)}
                   </button>
                 ))}
               </div>
               <div className="flex items-center justify-between pt-2 border-t border-slate-200 dark:border-slate-700">
-                <span className="text-xs font-semibold text-slate-500">Change to Return</span>
+                <span className="text-xs font-semibold text-slate-500">{tr('Change to Return')}</span>
                 <span className="text-base font-extrabold text-emerald-600">
                   {formatINR(changeReturn)}
                 </span>
               </div>
+              {tenderedNum < grandTotal && (
+                <p className="text-xs font-semibold text-rose-600 dark:text-rose-400">
+                  {tr('This is less than the bill. Use Cash + UPI or Udhaar instead.')}
+                </p>
+              )}
             </div>
           )}
 
-          {(mode === 'upi' || (mode === 'split' && splitUpiNum > 0)) && (
+          {(mode === 'upi' || mode === 'split') && (
             <div className="space-y-3 rounded-2xl bg-slate-50 p-4 dark:bg-slate-800/60">
               {mode === 'split' && (
                 <div className="grid grid-cols-2 gap-2.5 pb-2 border-b border-slate-200 dark:border-slate-700">
                   <div>
-                    <label className="block text-[11px] font-semibold text-slate-500 mb-1">
-                      Cash Portion (₹)
+                    <label className="block text-xs font-semibold text-slate-500 mb-1">
+                      {tr('Paid in cash (₹)')}
                     </label>
                     <input
                       type="number"
@@ -250,8 +268,8 @@ export default function CheckoutModal({
                     />
                   </div>
                   <div>
-                    <label className="block text-[11px] font-semibold text-slate-500 mb-1">
-                      UPI Portion (₹)
+                    <label className="block text-xs font-semibold text-slate-500 mb-1">
+                      {tr('Paid by UPI (₹)')}
                     </label>
                     <div className="rounded-xl bg-white px-3 py-2 text-sm font-bold text-teal-600 border border-slate-200 dark:border-slate-700 dark:bg-slate-900">
                       {formatINR(splitUpiNum)}
@@ -260,17 +278,30 @@ export default function CheckoutModal({
                 </div>
               )}
 
+              {mode === 'split' && splitUpiNum === 0 ? (
+                <p className="text-center text-xs font-semibold text-slate-600 dark:text-slate-300">
+                  {tr('The whole bill is paid in cash.')}
+                </p>
+              ) : (
+                <>
               <div className="flex flex-col items-center text-center">
-                <div className="rounded-2xl bg-white p-3 shadow-sm border border-slate-200">
-                  <QRCodeSVG value={upiUri} size={148} />
-                </div>
-                <p className="mt-2 text-xs font-semibold text-slate-700 dark:text-slate-200">
-                  Scan with GPay / PhonePe / Paytm
-                </p>
-                <p className="text-[11px] text-slate-500">
-                  UPI ID: {shop?.upiId || 'smartdukaan@upi'} • Amount:{' '}
-                  {formatINR(mode === 'split' ? splitUpiNum : grandTotal)}
-                </p>
+                {shopUpiId ? (
+                  <>
+                    <div className="rounded-2xl bg-white p-3 shadow-sm border border-slate-200">
+                      <QRCodeSVG value={upiUri} size={148} />
+                    </div>
+                    <p className="mt-2 text-xs font-semibold text-slate-700 dark:text-slate-200">
+                      {tr('Scan with GPay / PhonePe / Paytm')}
+                    </p>
+                    <p className="text-xs text-slate-500">
+                      {tr('UPI ID: {0} • Amount: {1}', shopUpiId, formatINR(mode === 'split' ? splitUpiNum : grandTotal))}
+                    </p>
+                  </>
+                ) : (
+                  <p className="rounded-xl bg-rose-50 px-3 py-2.5 text-xs font-semibold text-rose-700 dark:bg-rose-950/40 dark:text-rose-300">
+                    {tr('No UPI ID is saved for this shop, so no QR can be shown. The owner can add it in Settings → Shop & UPI. If the customer paid on your own QR stand, confirm below.')}
+                  </p>
+                )}
               </div>
 
               <button
@@ -285,15 +316,17 @@ export default function CheckoutModal({
                 {upiConfirmed ? (
                   <>
                     <CheckCircle2 className="h-4 w-4" />
-                    Payment Received & Verified
+                    {tr('Payment received')}
                   </>
                 ) : (
                   <>
                     <ShieldAlert className="h-4 w-4" />
-                    Tap to Confirm UPI Payment Received
+                    {tr('Tap here after the money has come')}
                   </>
                 )}
               </button>
+                </>
+              )}
             </div>
           )}
 
@@ -301,10 +334,10 @@ export default function CheckoutModal({
             <div className="rounded-2xl bg-slate-50 p-4 text-center space-y-2 dark:bg-slate-800/60">
               <CreditCard className="h-8 w-8 mx-auto text-teal-600" />
               <p className="text-sm font-bold text-slate-800 dark:text-slate-100">
-                Swipe / Tap Card on EDC Machine
+                {tr('Take the card on your card machine')}
               </p>
               <p className="text-xs text-slate-500">
-                Amount to charge: {formatINR(grandTotal)}
+                {tr('Amount to charge: {0}', formatINR(grandTotal))}
               </p>
             </div>
           )}
@@ -313,7 +346,7 @@ export default function CheckoutModal({
             <div className="space-y-3 rounded-2xl bg-amber-50/70 border border-amber-200 p-4 dark:bg-amber-950/30 dark:border-amber-900">
               <div className="flex items-center justify-between">
                 <p className="text-xs font-bold text-amber-900 dark:text-amber-200">
-                  Add {formatINR(grandTotal)} to Customer Udhaar Khata
+                  {tr('{0} will be added to the customer\'s Udhaar', formatINR(grandTotal))}
                 </p>
               </div>
               {(() => {
@@ -321,8 +354,8 @@ export default function CheckoutModal({
                 const matched = clean ? savedCustomers.find((c) => c.phone === clean) : null;
                 if (matched && Number(matched.udhaarBalance || 0) < 0) {
                   return (
-                    <p className="rounded-xl bg-emerald-100 px-3 py-2 text-[11px] font-bold text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300">
-                      Customer has {formatINR(Math.abs(matched.udhaarBalance))} Advance (Jama) — will be adjusted automatically!
+                    <p className="rounded-xl bg-emerald-100 px-3 py-2 text-xs font-bold text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300">
+                      {tr('This customer has {0} advance (jama). It will be used first.', formatINR(Math.abs(matched.udhaarBalance)))}
                     </p>
                   );
                 }
@@ -330,8 +363,8 @@ export default function CheckoutModal({
               })()}
               {savedCustomers.length > 0 && (
                 <div>
-                  <p className="text-[11px] font-semibold text-amber-800/80 dark:text-amber-300 mb-1.5">
-                    Quick Pick Existing Customer:
+                  <p className="text-xs font-semibold text-amber-800/80 dark:text-amber-300 mb-1.5">
+                    {tr('Or choose a customer:')}
                   </p>
                   <div className="flex flex-wrap gap-1.5">
                     {savedCustomers.slice(0, 5).map((c) => (
@@ -341,15 +374,16 @@ export default function CheckoutModal({
                         onClick={() => onCustomerChange({ name: c.name, phone: c.phone })}
                         className="rounded-xl border border-amber-300 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-800 hover:bg-amber-100 dark:border-amber-800 dark:bg-slate-900 dark:text-slate-200"
                       >
-                        {c.name} ({formatINR(c.udhaarBalance)})
+                        {c.name}
+                        {seesUdhaar && ` (${formatINR(c.udhaarBalance)})`}
                       </button>
                     ))}
                   </div>
                 </div>
               )}
               {!hasValidUdhaarCustomer && (
-                <p className="text-[11px] font-semibold text-rose-600 dark:text-rose-400">
-                  * Enter Customer Name & 10-digit Mobile Number above to save on Udhaar.
+                <p className="text-xs font-semibold text-rose-600 dark:text-rose-400">
+                  {tr('For Udhaar, enter the customer\'s name and 10-digit mobile number above.')}
                 </p>
               )}
             </div>
@@ -366,7 +400,7 @@ export default function CheckoutModal({
             }`}
           >
             <CheckCircle2 className="h-5 w-5" />
-            {mode === 'udhaar' ? 'Save Udhaar & Generate Bill' : 'Complete & Generate Bill'}
+            {mode === 'udhaar' ? tr('Save Udhaar Bill') : tr('Finish Bill')}
           </button>
         </motion.div>
       </div>

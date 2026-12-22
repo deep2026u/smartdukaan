@@ -1,8 +1,12 @@
 import { useState, useEffect } from 'react';
+import { useSelector } from 'react-redux';
 import { motion, AnimatePresence } from 'framer-motion';
-import { X, Package, Sparkles, Loader2, Upload, Trash2 } from 'lucide-react';
+import { X, Package, Sparkles, Loader2, Upload, Trash2, ChevronDown } from 'lucide-react';
 import { PRODUCT_CATEGORIES } from '../../utils/demoData';
 import { lookupExternalBarcode } from '../../services/barcodeLookup';
+import { isOwnerUser } from '../../utils/access';
+import { tr, useLang } from '../../utils/i18n';
+import { gstOptions } from '../../utils/gst';
 
 function compressImageToDataUrl(file, maxSize = 200) {
   return new Promise((resolve, reject) => {
@@ -39,7 +43,7 @@ const EMPTY_FORM = {
   mrp: '',
   gstPercent: 0,
   hsnCode: '',
-  stock: 20,
+  stock: '',
   lowStockThreshold: 10,
   unit: 'packet',
   isLoose: false,
@@ -47,24 +51,39 @@ const EMPTY_FORM = {
   imageUrl: '',
 };
 
+const INPUT =
+  'w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-sm focus:border-teal-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800';
+
+function Field({ label, children }) {
+  return (
+    <label className="block">
+      <span className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-300">{label}</span>
+      {children}
+    </label>
+  );
+}
+
 export default function ProductFormModal({
   isOpen,
   onClose,
   initialProduct,
   onSave,
-  submitLabel = 'Save Product',
+  submitLabel = tr('Save Product'),
 }) {
   const [form, setForm] = useState(EMPTY_FORM);
   const [lookingUp, setLookingUp] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
+  const lang = useLang();
+  const isOwner = isOwnerUser(useSelector((s) => s.auth.user));
+
+  const set = (key) => (e) => setForm({ ...form, [key]: e.target.value });
 
   useEffect(() => {
+    setMoreOpen(false);
     if (initialProduct) {
       setForm({ ...EMPTY_FORM, ...initialProduct });
     } else {
-      setForm({
-        ...EMPTY_FORM,
-        barcode: `${Math.floor(8900000000000 + Math.random() * 999999999)}`,
-      });
+      setForm(EMPTY_FORM);
     }
   }, [initialProduct, isOpen]);
 
@@ -132,7 +151,7 @@ export default function ProductFormModal({
                 <Package className="h-5 w-5" />
               </div>
               <h3 className="text-base font-bold text-slate-900 dark:text-white">
-                {initialProduct ? 'Edit Product' : 'Add New Product'}
+                {initialProduct ? tr('Edit Product') : tr('Add New Product')}
               </h3>
             </div>
             <button
@@ -145,260 +164,198 @@ export default function ProductFormModal({
           </div>
 
           <form onSubmit={handleSubmit} className="space-y-3">
-            {/* Product Image Upload / URL */}
-            <div className="flex items-center gap-3 rounded-2xl border border-slate-200 bg-slate-50/70 p-2.5 dark:border-slate-800 dark:bg-slate-800/50">
-              {form.imageUrl ? (
-                <img
-                  src={form.imageUrl}
-                  alt="Preview"
-                  className="h-12 w-12 rounded-xl object-cover border border-slate-200 dark:border-slate-700 shrink-0"
-                />
-              ) : (
-                <span className="flex h-12 w-12 items-center justify-center rounded-xl bg-white text-2xl border border-slate-200 dark:bg-slate-900 dark:border-slate-700 shrink-0">
-                  {form.emoji || '📦'}
-                </span>
-              )}
-              <div className="flex-1 min-w-0 space-y-1.5">
-                <div className="flex items-center gap-2">
-                  <label className="inline-flex items-center gap-1 rounded-lg bg-teal-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-teal-700 cursor-pointer">
-                    <Upload className="h-3 w-3" />
-                    Upload Photo
-                    <input
-                      type="file"
-                      accept="image/*"
-                      capture="environment"
-                      onChange={handleImageUpload}
-                      className="hidden"
-                    />
-                  </label>
-                  {form.imageUrl && (
-                    <button
-                      type="button"
-                      onClick={() => setForm({ ...form, imageUrl: '' })}
-                      className="inline-flex items-center gap-1 rounded-lg bg-rose-50 px-2 py-1 text-[11px] font-bold text-rose-600 hover:bg-rose-100 dark:bg-rose-950/40"
-                    >
-                      <Trash2 className="h-3 w-3" />
-                      Remove
-                    </button>
-                  )}
-                </div>
-                <input
-                  type="url"
-                  value={form.imageUrl.startsWith('data:') ? '' : form.imageUrl}
-                  onChange={(e) => setForm({ ...form, imageUrl: e.target.value })}
-                  placeholder="Or paste Image URL (https://...)"
-                  className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] focus:border-teal-500 focus:outline-none dark:border-slate-700 dark:bg-slate-900"
-                />
-              </div>
-            </div>
+            <Field label={tr('Product Name *')}>
+              <input
+                type="text"
+                required
+                value={form.name}
+                onChange={set('name')}
+                placeholder={tr('e.g. Tata Salt 1kg')}
+                className={INPUT}
+              />
+            </Field>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                  Product Name (EN) *
-                </label>
+            <div className="grid grid-cols-2 gap-3">
+              <Field label={tr('Selling Price (₹) *')}>
                 <input
-                  type="text"
+                  type="number"
                   required
-                  value={form.name}
-                  onChange={(e) => setForm({ ...form, name: e.target.value })}
-                  placeholder="e.g. Tata Salt 1kg"
-                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm focus:border-teal-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800"
+                  min={0}
+                  step="any"
+                  value={form.sellingPrice}
+                  onChange={set('sellingPrice')}
+                  className={`${INPUT} font-bold`}
                 />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                  Hindi Name (Optional)
-                </label>
+              </Field>
+              {isOwner && (
+                <Field label={tr('Purchase Price (₹)')}>
+                  <input
+                    type="number"
+                    min={0}
+                    step="any"
+                    value={form.purchasePrice}
+                    onChange={set('purchasePrice')}
+                    placeholder={tr('To see your profit')}
+                    className={INPUT}
+                  />
+                </Field>
+              )}
+              <Field label={tr('Stock you have now *')}>
                 <input
-                  type="text"
-                  value={form.nameHi}
-                  onChange={(e) => setForm({ ...form, nameHi: e.target.value })}
-                  placeholder="टाटा नमक 1kg"
-                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm focus:border-teal-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800"
+                  type="number"
+                  required
+                  min={0}
+                  step="any"
+                  value={form.stock}
+                  onChange={set('stock')}
+                  className={INPUT}
                 />
-              </div>
-            </div>
-
-            <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-              <div>
-                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                  Category
-                </label>
-                <select
-                  value={form.category}
-                  onChange={(e) => setForm({ ...form, category: e.target.value })}
-                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-800"
-                >
-                  {PRODUCT_CATEGORIES.filter((c) => c.id !== 'all').map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.labelEn}
+              </Field>
+              <Field label={tr('Unit')}>
+                <select value={form.unit} onChange={set('unit')} className={INPUT}>
+                  {[...new Set(['packet', 'pcs', 'kg', 'g', 'litre', form.unit])].map((unit) => (
+                    <option key={unit} value={unit}>
+                      {tr(unit)}
                     </option>
                   ))}
                 </select>
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                  SKU
-                </label>
-                <input
-                  type="text"
-                  value={form.sku}
-                  onChange={(e) => setForm({ ...form, sku: e.target.value })}
-                  placeholder="SLT-001"
-                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-800"
-                />
-              </div>
-              <div className="col-span-2 sm:col-span-1">
-                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                  Barcode
-                </label>
-                <div className="flex gap-1">
-                  <input
-                    type="text"
-                    value={form.barcode}
-                    onChange={(e) => setForm({ ...form, barcode: e.target.value })}
-                    className="w-full min-w-0 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs font-mono dark:border-slate-700 dark:bg-slate-800"
-                  />
-                  <button
-                    type="button"
-                    onClick={handleLookupBarcode}
-                    disabled={lookingUp}
-                    title="Auto-fill name from barcode"
-                    className="shrink-0 rounded-xl border border-teal-200 bg-teal-50 px-2 text-teal-700 hover:bg-teal-100 dark:border-teal-800 dark:bg-teal-950/50 dark:text-teal-300"
-                  >
-                    {lookingUp ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    ) : (
-                      <Sparkles className="h-3.5 w-3.5" />
-                    )}
-                  </button>
+              </Field>
+            </div>
+
+            <label className="flex items-center gap-2.5 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={form.isLoose}
+                onChange={(e) =>
+                  setForm({ ...form, isLoose: e.target.checked, unit: e.target.checked ? 'kg' : form.unit })
+                }
+                className="h-5 w-5 rounded border-slate-300 text-teal-600 focus:ring-teal-500"
+              />
+              <span className="text-sm font-semibold text-slate-700 dark:text-slate-200">
+                {tr('Sold loose by weight (price per kg)')}
+              </span>
+            </label>
+
+            <button
+              type="button"
+              aria-expanded={moreOpen}
+              onClick={() => setMoreOpen(!moreOpen)}
+              className="flex w-full items-center justify-between rounded-xl bg-slate-100 px-3 py-2.5 text-sm font-bold text-slate-700 dark:bg-slate-800 dark:text-slate-200"
+            >
+              {tr('More details: photo, barcode, MRP, GST')}
+              <ChevronDown className={`h-4 w-4 transition ${moreOpen ? 'rotate-180' : ''}`} />
+            </button>
+
+            {moreOpen && (
+              <div className="space-y-3">
+                {/* Product Image Upload / URL */}
+                <div className="flex items-center gap-3 rounded-2xl border border-slate-200 bg-slate-50/70 p-2.5 dark:border-slate-800 dark:bg-slate-800/50">
+                  {form.imageUrl ? (
+                    <img
+                      src={form.imageUrl}
+                      alt={tr('Photo')}
+                      className="h-12 w-12 rounded-xl object-cover border border-slate-200 dark:border-slate-700 shrink-0"
+                    />
+                  ) : (
+                    <span className="flex h-12 w-12 items-center justify-center rounded-xl bg-white text-2xl border border-slate-200 dark:bg-slate-900 dark:border-slate-700 shrink-0">
+                      {form.emoji || '📦'}
+                    </span>
+                  )}
+                  <div className="flex-1 min-w-0 space-y-1.5">
+                    <div className="flex items-center gap-2">
+                      <label className="inline-flex items-center gap-1 rounded-lg bg-teal-600 px-2.5 py-1 text-xs font-bold text-white hover:bg-teal-700 cursor-pointer">
+                        <Upload className="h-3 w-3" />
+                        {tr('Add photo')}
+                        <input
+                          type="file"
+                          accept="image/*"
+                          capture="environment"
+                          onChange={handleImageUpload}
+                          className="hidden"
+                        />
+                      </label>
+                      {form.imageUrl && (
+                        <button
+                          type="button"
+                          onClick={() => setForm({ ...form, imageUrl: '' })}
+                          className="inline-flex items-center gap-1 rounded-lg bg-rose-50 px-2 py-1 text-xs font-bold text-rose-600 hover:bg-rose-100 dark:bg-rose-950/40"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                          {tr('Remove')}
+                        </button>
+                      )}
+                    </div>
+                    <input
+                      type="url"
+                      value={form.imageUrl.startsWith('data:') ? '' : form.imageUrl}
+                      onChange={(e) => setForm({ ...form, imageUrl: e.target.value })}
+                      placeholder={tr('Or paste a photo link')}
+                      className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs focus:border-teal-500 focus:outline-none dark:border-slate-700 dark:bg-slate-900"
+                    />
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 gap-3">
+                  <Field label={tr('Barcode')}>
+                    <div className="flex gap-1">
+                      <input type="text" value={form.barcode} onChange={set('barcode')} className={`${INPUT} min-w-0`} />
+                      <button
+                        type="button"
+                        onClick={handleLookupBarcode}
+                        disabled={lookingUp}
+                        title={tr('Fill the name from the barcode')}
+                        className="shrink-0 rounded-xl border border-teal-200 bg-teal-50 px-2.5 text-teal-700 hover:bg-teal-100 dark:border-teal-800 dark:bg-teal-950/50 dark:text-teal-300"
+                      >
+                        {lookingUp ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />}
+                      </button>
+                    </div>
+                  </Field>
+                  <Field label={tr('Type of product')}>
+                    <select value={form.category} onChange={set('category')} className={INPUT}>
+                      {PRODUCT_CATEGORIES.filter((c) => c.id !== 'all').map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {lang === 'hi' ? c.labelHi : c.labelEn}
+                        </option>
+                      ))}
+                    </select>
+                  </Field>
+                  <Field label={tr('MRP (₹)')}>
+                    <input type="number" min={0} step="any" value={form.mrp} onChange={set('mrp')} className={INPUT} />
+                  </Field>
+                  <Field label={tr('Name in Hindi')}>
+                    <input type="text" value={form.nameHi} onChange={set('nameHi')} placeholder={tr('टाटा नमक 1kg')} className={INPUT} />
+                  </Field>
+                  <Field label={tr('GST %')}>
+                    <select
+                      value={form.gstPercent}
+                      onChange={(e) => setForm({ ...form, gstPercent: Number(e.target.value) })}
+                      className={INPUT}
+                    >
+                      {gstOptions(form.gstPercent).map((rate) => (
+                        <option key={rate} value={rate}>
+                          {rate}%
+                        </option>
+                      ))}
+                    </select>
+                  </Field>
+                  <Field label={tr('GST item code (HSN)')}>
+                    <input type="text" value={form.hsnCode} onChange={set('hsnCode')} placeholder="e.g. 1101" className={INPUT} />
+                  </Field>
+                  <Field label={tr('Warn me when stock is below')}>
+                    <input
+                      type="number"
+                      min={0}
+                      step="any"
+                      value={form.lowStockThreshold}
+                      onChange={set('lowStockThreshold')}
+                      className={INPUT}
+                    />
+                  </Field>
+                  <Field label={tr('Your own item code')}>
+                    <input type="text" value={form.sku} onChange={set('sku')} className={INPUT} />
+                  </Field>
                 </div>
               </div>
-            </div>
-
-            <div className="grid grid-cols-3 gap-3">
-              <div>
-                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                  Purchase (₹)
-                </label>
-                <input
-                  type="number"
-                  min={0}
-                  step="0.5"
-                  value={form.purchasePrice}
-                  onChange={(e) => setForm({ ...form, purchasePrice: e.target.value })}
-                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-800"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                  Selling (₹) *
-                </label>
-                <input
-                  type="number"
-                  required
-                  min={0}
-                  step="0.5"
-                  value={form.sellingPrice}
-                  onChange={(e) => setForm({ ...form, sellingPrice: e.target.value })}
-                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm font-bold dark:border-slate-700 dark:bg-slate-800"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                  MRP (₹)
-                </label>
-                <input
-                  type="number"
-                  min={0}
-                  step="0.5"
-                  value={form.mrp}
-                  onChange={(e) => setForm({ ...form, mrp: e.target.value })}
-                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-800"
-                />
-              </div>
-            </div>
-
-            <div className="grid grid-cols-3 gap-3">
-              <div>
-                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                  Stock Qty
-                </label>
-                <input
-                  type="number"
-                  min={0}
-                  step="0.1"
-                  value={form.stock}
-                  onChange={(e) => setForm({ ...form, stock: e.target.value })}
-                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-800"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                  Unit
-                </label>
-                <select
-                  value={form.unit}
-                  onChange={(e) => setForm({ ...form, unit: e.target.value })}
-                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-800"
-                >
-                  <option value="packet">packet</option>
-                  <option value="pcs">pcs</option>
-                  <option value="kg">kg</option>
-                  <option value="g">g</option>
-                  <option value="litre">litre</option>
-                </select>
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                  GST %
-                </label>
-                <select
-                  value={form.gstPercent}
-                  onChange={(e) => setForm({ ...form, gstPercent: Number(e.target.value) })}
-                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-800"
-                >
-                  <option value={0}>0%</option>
-                  <option value={5}>5%</option>
-                  <option value={12}>12%</option>
-                  <option value={18}>18%</option>
-                  <option value={28}>28%</option>
-                </select>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-2 gap-3 items-center pt-1">
-              <div>
-                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                  HSN Code
-                </label>
-                <input
-                  type="text"
-                  value={form.hsnCode}
-                  onChange={(e) => setForm({ ...form, hsnCode: e.target.value })}
-                  placeholder="e.g. 1101"
-                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-800"
-                />
-              </div>
-              <label className="flex items-center gap-2.5 pt-5 cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  checked={form.isLoose}
-                  onChange={(e) =>
-                    setForm({
-                      ...form,
-                      isLoose: e.target.checked,
-                      unit: e.target.checked ? 'kg' : form.unit,
-                    })
-                  }
-                  className="h-4 w-4 rounded border-slate-300 text-teal-600 focus:ring-teal-500"
-                />
-                <span className="text-xs font-bold text-slate-700 dark:text-slate-200">
-                  Loose Weight Item (sold per kg)
-                </span>
-              </label>
-            </div>
+            )}
 
             <div className="pt-3 flex gap-2.5">
               <button
@@ -406,7 +363,7 @@ export default function ProductFormModal({
                 onClick={onClose}
                 className="flex-1 rounded-2xl border border-slate-200 py-3 text-sm font-bold text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
               >
-                Cancel
+                {tr('Cancel')}
               </button>
               <button
                 type="submit"

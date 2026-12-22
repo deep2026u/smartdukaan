@@ -1,155 +1,133 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { DEFAULT_SHOP } from '../utils/demoData';
 
+// Browser twin of sqlite.js, used by `expo start --web`. Keep the two interfaces identical.
 const KEYS = {
   PRODUCTS: 'sd_mob_products',
   BILLS: 'sd_mob_bills',
   CUSTOMERS: 'sd_mob_customers',
   UDHAAR_TXNS: 'sd_mob_udhaar_txns',
+  OUTBOX: 'sd_mob_outbox',
+  META: 'sd_mob_meta',
   SHOP: 'sd_mob_shop',
 };
 
-async function readJson(key, fallback) {
-  const raw = await AsyncStorage.getItem(key);
-  if (!raw) return fallback;
+async function read(key, fallback) {
   try {
-    return JSON.parse(raw);
+    return JSON.parse(await AsyncStorage.getItem(key)) ?? fallback;
   } catch {
     return fallback;
   }
 }
+const write = (key, value) => AsyncStorage.setItem(key, JSON.stringify(value));
+
+/** Replaces the rows `isSame` matches with `row`, keeping the position of the first match. */
+async function put(key, row, isSame) {
+  const list = await read(key, []);
+  const at = list.findIndex(isSame);
+  if (at < 0) await write(key, [row, ...list]);
+  else await write(key, list.map((r, i) => (i === at ? row : r)).filter((r) => r === row || !isSame(r)));
+}
+async function remove(key, isGone) {
+  await write(key, (await read(key, [])).filter((r) => !isGone(r)));
+}
+const newestFirst = (a, b) => String(b.createdAt).localeCompare(String(a.createdAt));
+
+let queue = Promise.resolve();
 
 export const sqliteDb = {
-  async getShop() {
-    const shop = await readJson(KEYS.SHOP, null);
-    if (!shop) {
-      const initial = { ...DEFAULT_SHOP, invoiceSeq: 1 };
-      await AsyncStorage.setItem(KEYS.SHOP, JSON.stringify(initial));
-      return initial;
-    }
-    return shop;
+  atomic(task) {
+    const run = queue.then(task);
+    queue = run.catch(() => {});
+    return run;
   },
 
-  async saveShop(shop) {
-    await AsyncStorage.setItem(KEYS.SHOP, JSON.stringify(shop));
+  getShop: () => read(KEYS.SHOP, { ...DEFAULT_SHOP }),
+  saveShop: (shop) => write(KEYS.SHOP, shop),
+
+  async getMeta(key) {
+    return (await read(KEYS.META, {}))[key] ?? null;
+  },
+  async setMeta(key, value) {
+    await write(KEYS.META, { ...(await read(KEYS.META, {})), [key]: value });
   },
 
-  async getProducts(limit = 200) {
-    const list = await readJson(KEYS.PRODUCTS, []);
-    return list.slice(0, limit);
+  getProducts: () => read(KEYS.PRODUCTS, []),
+  async getProduct(id) {
+    return (await read(KEYS.PRODUCTS, [])).find((p) => p.id === id || p._id === id) || null;
   },
-
   async findByBarcode(code) {
-    const list = await readJson(KEYS.PRODUCTS, []);
     const clean = String(code || '').trim().toLowerCase();
-    return list.find((p) => p.barcode === code || p.sku?.toLowerCase() === clean) || null;
+    if (!clean) return null;
+    const list = await read(KEYS.PRODUCTS, []);
+    return list.find((p) => p.barcode?.toLowerCase() === clean || p.sku?.toLowerCase() === clean) || null;
   },
-
-  async searchProducts(query, category = 'all', limit = 60) {
-    const list = await readJson(KEYS.PRODUCTS, []);
-    const q = query.trim().toLowerCase();
-    return list
-      .filter((p) => {
-        if (category !== 'all' && p.category !== category) return false;
-        if (!q) return true;
-        return (
-          p.name?.toLowerCase().includes(q) ||
-          p.sku?.toLowerCase().includes(q) ||
-          p.barcode?.toLowerCase().includes(q)
-        );
-      })
-      .slice(0, limit);
+  async putProducts(products) {
+    const rows = new Map(products.map((p) => [p.id, p]));
+    const list = (await read(KEYS.PRODUCTS, [])).map((p) => {
+      const next = rows.get(p.id) || p;
+      rows.delete(p.id);
+      return next;
+    });
+    await write(KEYS.PRODUCTS, [...[...rows.values()].reverse(), ...list]);
   },
-
-  async upsertProduct(p) {
-    const list = await readJson(KEYS.PRODUCTS, []);
-    const idx = list.findIndex((item) => item.id === p.id);
-    if (idx >= 0) list[idx] = p;
-    else list.unshift(p);
-    await AsyncStorage.setItem(KEYS.PRODUCTS, JSON.stringify(list));
-  },
-
-  async bulkUpsertProducts(products = []) {
-    if (!products.length) return;
-    const list = await readJson(KEYS.PRODUCTS, []);
-    const byId = new Map(list.map((item) => [item.id, item]));
-    for (const p of products) {
-      byId.set(p.id, p);
-    }
-    await AsyncStorage.setItem(KEYS.PRODUCTS, JSON.stringify(Array.from(byId.values())));
-  },
-
   async updateProductStock(id, nextStock) {
-    const list = await readJson(KEYS.PRODUCTS, []);
-    const next = list.map((p) =>
-      p.id === id ? { ...p, stock: Math.max(0, Number(nextStock) || 0) } : p
-    );
-    await AsyncStorage.setItem(KEYS.PRODUCTS, JSON.stringify(next));
+    const stock = Math.max(0, Number(nextStock) || 0);
+    const list = await read(KEYS.PRODUCTS, []);
+    await write(KEYS.PRODUCTS, list.map((p) => (p.id === id ? { ...p, stock } : p)));
   },
+  deleteProduct: (id) => remove(KEYS.PRODUCTS, (p) => p.id === id),
 
-  async deleteProduct(id) {
-    const list = await readJson(KEYS.PRODUCTS, []);
-    const next = list.filter((p) => p.id !== id && p._id !== id);
-    await AsyncStorage.setItem(KEYS.PRODUCTS, JSON.stringify(next));
+  async getBills(limit) {
+    return (await read(KEYS.BILLS, [])).sort(newestFirst).slice(0, limit);
   },
-
-  async getBills(limit = 200) {
-    const list = await readJson(KEYS.BILLS, []);
-    return list.slice(0, limit);
+  async getBillByTxn(clientTxnId) {
+    return (await read(KEYS.BILLS, [])).find((b) => b.clientTxnId === clientTxnId) || null;
   },
-
   async getPendingBills() {
-    const list = await readJson(KEYS.BILLS, []);
-    return list.filter((b) => b.syncStatus === 'pending');
+    const list = await read(KEYS.BILLS, []);
+    return list.filter((b) => b.syncStatus === 'pending').sort((a, b) => newestFirst(b, a));
   },
-
-  async upsertBill(b) {
-    const list = await readJson(KEYS.BILLS, []);
-    const idx = list.findIndex((item) => item.clientTxnId === b.clientTxnId || item.id === b.id);
-    if (idx >= 0) list[idx] = b;
-    else list.unshift(b);
-    await AsyncStorage.setItem(KEYS.BILLS, JSON.stringify(list));
-  },
-
-  async markBillsSynced(clientTxnIds, syncedAt) {
-    if (!clientTxnIds.length) return;
-    const set = new Set(clientTxnIds);
-    const list = await readJson(KEYS.BILLS, []);
-    const next = list.map((b) =>
-      set.has(b.clientTxnId) ? { ...b, syncStatus: 'synced', syncedAt } : b
+  async highestInvoiceSeq(head) {
+    return (await read(KEYS.BILLS, [])).reduce(
+      (max, { invoiceNumber = '' }) =>
+        invoiceNumber.startsWith(head) ? Math.max(max, Number(invoiceNumber.slice(head.length)) || 0) : max,
+      0
     );
-    await AsyncStorage.setItem(KEYS.BILLS, JSON.stringify(next));
   },
+  putBill: (bill) =>
+    put(KEYS.BILLS, bill, (b) => b.id === bill.id || b.clientTxnId === bill.clientTxnId),
 
   async getCustomers() {
-    const list = await readJson(KEYS.CUSTOMERS, []);
-    return [...list].sort((a, b) => (b.udhaarBalance || 0) - (a.udhaarBalance || 0));
+    return (await read(KEYS.CUSTOMERS, [])).sort((a, b) => (b.udhaarBalance || 0) - (a.udhaarBalance || 0));
   },
-
-  async upsertCustomer(c) {
-    const list = await readJson(KEYS.CUSTOMERS, []);
-    const idx = list.findIndex((item) => item.id === c.id || item.phone === c.phone);
-    if (idx >= 0) list[idx] = c;
-    else list.unshift(c);
-    await AsyncStorage.setItem(KEYS.CUSTOMERS, JSON.stringify(list));
+  async getCustomerByPhone(phone) {
+    return (await read(KEYS.CUSTOMERS, [])).find((c) => c.phone === phone) || null;
   },
+  putCustomer: (cust) => put(KEYS.CUSTOMERS, cust, (c) => c.id === cust.id || c.phone === cust.phone),
 
   async getUdhaarTxns() {
-    return readJson(KEYS.UDHAAR_TXNS, []);
+    return (await read(KEYS.UDHAAR_TXNS, [])).sort(newestFirst);
   },
+  putUdhaarTxn: (tx) => put(KEYS.UDHAAR_TXNS, tx, (t) => t.id === tx.id),
+  deleteUdhaarTxn: (id) => remove(KEYS.UDHAAR_TXNS, (t) => t.id === id),
 
-  async insertUdhaarTxn(tx) {
-    const list = await readJson(KEYS.UDHAAR_TXNS, []);
-    list.unshift(tx);
-    await AsyncStorage.setItem(KEYS.UDHAAR_TXNS, JSON.stringify(list));
+  getOutbox: () => read(KEYS.OUTBOX, []),
+  async addOutbox({ kind, payload, effect = null }) {
+    const list = await read(KEYS.OUTBOX, []);
+    // The last number used is remembered, so a sent change's number is never given out again
+    const seq = Number((await this.getMeta('outboxSeq')) || 0) + 1;
+    await this.setMeta('outboxSeq', seq);
+    const createdAt = new Date().toISOString();
+    await write(KEYS.OUTBOX, [...list, { seq, kind, payload, effect, status: 'pending', error: '', createdAt }]);
   },
+  async rejectOutbox(seq, error) {
+    const list = await read(KEYS.OUTBOX, []);
+    await write(KEYS.OUTBOX, list.map((c) => (c.seq === seq ? { ...c, status: 'rejected', error } : c)));
+  },
+  deleteOutbox: (seq) => remove(KEYS.OUTBOX, (c) => c.seq === seq),
 
   async clearAllLocal() {
-    await Promise.all([
-      AsyncStorage.setItem(KEYS.PRODUCTS, JSON.stringify([])),
-      AsyncStorage.setItem(KEYS.BILLS, JSON.stringify([])),
-      AsyncStorage.setItem(KEYS.CUSTOMERS, JSON.stringify([])),
-      AsyncStorage.setItem(KEYS.UDHAAR_TXNS, JSON.stringify([])),
-    ]);
+    await Promise.all(Object.values(KEYS).map((key) => AsyncStorage.removeItem(key)));
   },
 };

@@ -1,0 +1,126 @@
+# SmartDukaan technical guide
+
+## Overview
+
+```
+Web app (IndexedDB)  ─┐
+                      ├─ HTTPS + JWT ─►  Express API  ─►  MongoDB
+Mobile app (SQLite)  ─┘
+```
+
+Each shop is a tenant identified by `businessId`. The server always takes it from the signed-in user, never from the request.
+
+Roles are `owner`, `cashier` (with permission flags) and `super_admin` (separate login and token, not accepted on shop routes).
+
+## Where things are
+
+| Topic | File |
+| --- | --- |
+| Web offline data and sync | `frontend/src/services/db.js` |
+| Mobile sync | `mobile/src/services/sync.js` |
+| Mobile storage | `mobile/src/services/sqlite.js` (`sqlite.web.js` is its browser twin; keep both interfaces the same) |
+| Bill upload, returns | `backend/src/controllers/billController.js` |
+| Sign-in checks | `backend/src/middleware/auth.js` |
+| Production configuration rules | `backend/src/config/env.js` |
+
+The web and mobile sync code follow the same rules. Change them together.
+
+## Environment variables
+
+| Where | Name | Meaning |
+| --- | --- | --- |
+| backend | `MONGO_URI` | Database. Use a replica set (Atlas is one) so transactions work |
+| backend | `JWT_SECRET` | Signs logins. In production the API refuses to run if it is missing or the example value |
+| backend | `CORS_ORIGIN` | Comma-separated web addresses allowed to call the API |
+| backend | `PORT` | Local port, default 5000 |
+| backend | `ALLOW_DEV_OTP` | `true` returns the reset OTP in the reply. Ignored in production |
+| backend | `SUPER_ADMIN_*` | Used only by `npm run seed:admin` |
+| frontend | `VITE_API_URL` | API address, including `/api`. Read at build time |
+| frontend | `VITE_SUPPORT_WHATSAPP` | Support number with country code. Empty hides the button |
+| mobile | `EXPO_PUBLIC_API_URL` | API address, set in `eas.json` for builds |
+
+## Offline sync
+
+**Saving.** An action is written to the device in one transaction: the bill, stock, customer balance and ledger entry together. Bills carry `syncStatus`. Every other change goes into an `outbox` table.
+
+**Uploading.** Pending bills and outbox entries go out in the order they were made, so a new product arrives before its bill, and a bill before its payment. This happens after each action, on reconnect, on return to the mobile app, and every minute while something is pending.
+
+- Bills and money or stock changes carry a `clientTxnId`. The server ignores one it has already stored, so retries are safe.
+- Network errors, 401, 408, 429, 5xx and suspended-shop replies are retried later.
+- Any other refusal is recorded as `rejected` in the outbox and shown to the user. Refused bills stay pending with a `syncError`.
+
+**Downloading.** Shop, products and customers are fetched in full. Bills are fetched by change date from a saved cursor, starting with 92 days. The effect of still-pending work is added on top of the server's numbers, so a refresh never undoes an unsent sale. If something is sold during the download, those numbers are fetched again.
+
+**Bill numbers.** `SD-<series>-<year>-<number>`. Each series continues from the highest number known to the device or the server (`shop.invoiceSeqs`).
+
+| Billing on | Series |
+| --- | --- |
+| Web, owner | `OWNER` |
+| Web, cashier on counter 1 | `C1` |
+| Mobile, owner | `OWM` |
+| Mobile, cashier on counter 1 | `C1M` |
+
+## API
+
+All paths start with `/api`. Send `Authorization: Bearer <token>`. Errors look like `{ "message": "..." }`, sometimes with a `code`.
+
+| Method and path | Access |
+| --- | --- |
+| `POST /auth/register`, `/auth/login`, `/auth/forgot-password`, `/auth/reset-password` | Public, rate limited |
+| `GET /auth/me` | Signed in |
+| `GET /shop/profile` · `PUT /shop/profile` | Signed in · owner |
+| `GET /products` | Signed in; `purchasePrice` only for the owner |
+| `POST /products`, `PUT /products/:id`, `DELETE /products/:id`, `POST /products/bulk-import` | `canManageProducts` |
+| `GET /bills` | Signed in; a cashier gets only their own counter |
+| `POST /bills/sync`, `POST /bills/:id/return` | `canBill`; a cashier can return only their own counter's bills |
+| `GET /customers` | Signed in |
+| `GET /customers/udhaar-transactions` | Signed in; without `canManageUdhaar`, only their own counter |
+| `POST /customers`, `POST /customers/:id/udhaar-payment`, `GET /customers/:id/ledger` | `canManageUdhaar` |
+| `/inventory/suppliers`, `GET /inventory/movements`, `POST /inventory/adjust` | `canManageProducts`; `unitCost` only for the owner |
+| `GET /cash`, `POST /cash` · `DELETE /cash/:id` | `canViewReports`, own counter only · owner |
+| `/staff` | Owner |
+| `GET /salary?month=YYYY-MM`, `PUT /salary/:staffId/rate`, `PUT /salary/:staffId/attendance`, `POST /salary/:staffId/entries`, `DELETE /salary/entries/:id` | Owner |
+| `GET /subscription` · `POST /subscription/upgrade` | Owner |
+| `/admin/*` | Super admin token |
+| `GET /health` | Public |
+
+Paging:
+
+- `GET /products?afterId=&limit=1000` walks the whole catalogue. Pass the last `_id` until `hasMore` is false.
+- `GET /bills?since=<ISO date>&afterId=&limit=500` returns bills changed since then, with the next `cursor`. Without `since` it returns the latest 200, which mobile app 1.0.0 relies on.
+
+`POST /bills/sync` takes `{ bills: [...] }`, at most 100, and replies with `syncedIds` and `failed`. Each bill succeeds or fails alone.
+
+`POST /customers/:id/udhaar-payment` accepts `paidAt`, so a payment taken offline keeps its own date, up to 90 days back.
+
+## Edge cases handled
+
+| Situation | What happens |
+| --- | --- |
+| Double tap on the final button | One bill |
+| Upload succeeds but the reply is lost | The retry is recognised; stock and Udhaar move once |
+| One bad bill in a batch | The others are saved; the bad one is reported |
+| Two counters sell the same item together | Stock changes are applied inside MongoDB, so none is lost |
+| Price edited while others are selling | Stock is not sent unless it was edited |
+| Bill made and returned offline | Both reach the server |
+| Payment for a customer added offline | Matched by mobile number |
+| Sign-in to another shop with unsent bills | Asks first; cancelling keeps them |
+| Cleared browser or reinstalled app | Bill numbers continue from the server |
+| Cashier disabled, password changed or shop suspended | Takes effect on the next request; unsent work stays on the device |
+| No UPI ID saved | No QR is shown (it used to show a made-up ID) |
+| Billing between midnight and 5:30 am | Counted on the shop's local date |
+| Udhaar bill saved by the old version without its khata entry | `npm run repair:udhaar` in `backend` lists them; add `-- --apply` to restore them |
+| Loose items | Stock kept to 3 decimals (1 gram) |
+| Long receipts | Print completely, across pages |
+
+## Screen text and Hindi
+
+Pages write English and wrap it in `tr('...')` from `frontend/src/utils/i18n.js`; the Hindi is in `utils/hi.js` under the same English text. Values go in as `tr('Only {0} left', n)`. Text without a Hindi line is shown in English. Call `useLang()` in a page so it redraws when the language changes.
+
+## Tests
+
+`backend/tests/api.test.js` covers sign-in, permissions, shop separation, sync retries, returns, Udhaar, salary, stock, cash, plans and admin actions against a real MongoDB. There are no automated tests for the web or mobile apps in the repository.
+
+## Unused code
+
+These are not used by the running apps and can be deleted once you agree: `frontend/src/features`, `frontend/src/store/store.js`, `PosPage.jsx`, `RegisterPage.jsx`, `mobile/src/context/AppContext.js`, `mobile/src/services/storage.js`, and the built files in `mobile/dist-web`.

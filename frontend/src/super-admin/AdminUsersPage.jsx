@@ -28,6 +28,17 @@ export default function AdminUsersPage() {
     loadUsers(page);
   }
 
+  async function resetPassword(u) {
+    if (!window.confirm(`Set a new temporary password for ${u.name} (${u.phone})? They will be signed out everywhere.`)) return;
+    try {
+      const { data } = await superAdminApi.resetUserPassword(u._id);
+      // A prompt lets the password be copied. It is not shown again.
+      window.prompt(`Temporary password for ${u.name}. Share it with them privately:`, data.temporaryPassword);
+    } catch (err) {
+      window.alert(err.response?.data?.message || 'Could not reset the password.');
+    }
+  }
+
   return (
     <div className="space-y-4 max-w-7xl mx-auto">
       <div>
@@ -95,7 +106,14 @@ export default function AdminUsersPage() {
                       {u.isActive ? 'Active' : 'Suspended'}
                     </span>
                   </td>
-                  <td className="px-4 py-3 text-right">
+                  <td className="px-4 py-3 text-right whitespace-nowrap">
+                    <button
+                      type="button"
+                      onClick={() => resetPassword(u)}
+                      className="mr-1.5 inline-flex items-center rounded-lg bg-slate-100 px-2.5 py-1 text-[11px] font-bold text-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                    >
+                      Reset Password
+                    </button>
                     <button
                       type="button"
                       onClick={() => toggleUser(u)}

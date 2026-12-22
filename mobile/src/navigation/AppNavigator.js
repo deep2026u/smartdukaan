@@ -1,5 +1,7 @@
 import React from 'react';
+import { ActivityIndicator, View } from 'react-native';
 import { NavigationContainer } from '@react-navigation/native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
 import {
   LayoutDashboard,
@@ -25,8 +27,15 @@ const Tab = createBottomTabNavigator();
 export default function AppNavigator() {
   const ready = useAppStore((s) => s.ready);
   const user = useAppStore((s) => s.user);
+  const { bottom } = useSafeAreaInsets(); // room for the phone's own navigation bar
 
-  if (!ready) return null;
+  if (!ready) {
+    return (
+      <View style={{ flex: 1, justifyContent: 'center', backgroundColor: '#f8fafc' }}>
+        <ActivityIndicator size="large" color="#0d9488" />
+      </View>
+    );
+  }
 
   if (!user) {
     return <LoginScreen />;
@@ -36,7 +45,7 @@ export default function AppNavigator() {
   const perms = user?.permissions || {};
   const canViewDashboard = isOwner || Boolean(perms.canViewReports);
   const canManageProducts = isOwner || Boolean(perms.canManageProducts);
-  const canManageUdhaar = isOwner || Boolean(perms.canManageUdhaar);
+  const canManageUdhaar = isOwner || perms.canManageUdhaar !== false;
 
   const initialRoute = isOwner ? 'Dashboard' : 'POS';
 
@@ -46,16 +55,19 @@ export default function AppNavigator() {
         initialRouteName={initialRoute}
         screenOptions={{
           headerShown: false,
+          tabBarHideOnKeyboard: true,
+          tabBarAllowFontScaling: false, // larger system text would cut the labels
           tabBarActiveTintColor: '#0d9488',
           tabBarInactiveTintColor: '#64748b',
           tabBarStyle: {
-            height: 62,
-            paddingBottom: 8,
+            height: 68 + bottom,
+            paddingBottom: 8 + bottom,
             paddingTop: 6,
             borderTopColor: '#e2e8f0',
           },
           tabBarLabelStyle: {
-            fontSize: 10,
+            fontSize: 9,
+            lineHeight: 13,
             fontWeight: '700',
           },
         }}
@@ -65,6 +77,7 @@ export default function AppNavigator() {
             name="Dashboard"
             component={DashboardScreen}
             options={{
+              tabBarLabel: 'Home',
               tabBarIcon: ({ color, size }) => <LayoutDashboard color={color} size={size} />,
             }}
           />
@@ -73,7 +86,7 @@ export default function AppNavigator() {
           name="POS"
           component={PosScreen}
           options={{
-            tabBarLabel: 'POS Billing',
+            tabBarLabel: 'New Bill',
             tabBarIcon: ({ color, size }) => <ShoppingCart color={color} size={size} />,
           }}
         />

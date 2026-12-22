@@ -1,9 +1,11 @@
 import { ChevronLeft, ChevronRight } from 'lucide-react';
+import { tr, useLang } from '../../utils/i18n';
 
 /**
  * Responsive numbered pagination bar shared across list pages.
  */
 export default function Pagination({ page, totalItems, pageSize = 10, onPageChange }) {
+  useLang();
   const totalPages = Math.max(1, Math.ceil(totalItems / pageSize));
   if (totalItems <= pageSize) return null;
 
@@ -23,7 +25,7 @@ export default function Pagination({ page, totalItems, pageSize = 10, onPageChan
   return (
     <div className="flex flex-col sm:flex-row items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white px-4 py-3 dark:border-slate-800 dark:bg-slate-900">
       <p className="text-xs font-semibold text-slate-500">
-        Showing <span className="font-bold text-slate-800 dark:text-slate-200">{start}–{end}</span> of{' '}
+        {tr('Showing')}{' '}<span className="font-bold text-slate-800 dark:text-slate-200">{start}–{end}</span>{' '}{tr('of')}{' '}
         <span className="font-bold text-slate-800 dark:text-slate-200">{totalItems}</span>
       </p>
 
@@ -35,7 +37,7 @@ export default function Pagination({ page, totalItems, pageSize = 10, onPageChan
           className="inline-flex items-center gap-1 rounded-xl border border-slate-200 px-2.5 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
         >
           <ChevronLeft className="h-3.5 w-3.5" />
-          Prev
+          {tr('Back')}
         </button>
 
         {pages.map((p, idx) =>
@@ -65,7 +67,7 @@ export default function Pagination({ page, totalItems, pageSize = 10, onPageChan
           onClick={() => onPageChange(safePage + 1)}
           className="inline-flex items-center gap-1 rounded-xl border border-slate-200 px-2.5 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
         >
-          Next
+          {tr('Next')}
           <ChevronRight className="h-3.5 w-3.5" />
         </button>
       </div>

@@ -15,32 +15,44 @@ import {
   Search,
   X,
 } from 'lucide-react';
-import { db, syncPendingBillsToServer, pullLatestFromCloud, returnOrCancelBill, dedupeCustomersAndBills } from '../services/db';
-import { billApi, cashApi } from '../services/api';
-import { formatDateTime, formatINR, buildWhatsAppBillUrl } from '../utils/formatters';
+import {
+  countPending,
+  db,
+  dedupeCustomersAndBills,
+  loadCashEntries,
+  pullLatestFromCloud,
+  returnOrCancelBill,
+  syncPendingBillsToServer,
+  uploadNow,
+} from '../services/db';
+import { customerName, buildWhatsAppBillUrl, formatDateTime, formatINR, localDay, round2 } from '../utils/formatters';
 import { setIsSyncing, setPendingSyncCount, showToast } from '../store/uiSlice';
+import { useAutoRefresh } from '../utils/useAutoRefresh';
 import InvoiceModal from '../components/pos/InvoiceModal';
 import Pagination from '../components/common/Pagination';
+import { billCounter, counterOf, isOwnerUser, paymentsAtCounter, udhaarCustomerIds, visibleBills } from '../utils/access';
+import { isUdhaarPayment, paidOnBill, payModeLabel, udhaarGiven } from '../utils/cash';
+import { tr, useLang } from '../utils/i18n';
 
 const BILLS_PER_PAGE = 10;
 
 export default function BillsPage() {
+  useLang();
   const dispatch = useDispatch();
   const [searchParams] = useSearchParams();
   const { isOnline, isSyncing } = useSelector((s) => s.ui);
-  const shop = useSelector((s) => s.auth.shop);
+  const { shop, user } = useSelector((s) => s.auth);
 
-  const [bills, setBills] = useState([]);
+  const isOwner = isOwnerUser(user);
+  const myCounter = counterOf(user);
+  const showUdhaar = isOwner || Boolean(user?.permissions?.canManageUdhaar);
+
+  const [allBills, setAllBills] = useState([]);
+  const bills = useMemo(() => visibleBills(allBills, user), [allBills, user]);
   const [products, setProducts] = useState([]);
   const [customers, setCustomers] = useState([]);
   const [udhaarTxns, setUdhaarTxns] = useState([]);
-  const [cashEntries, setCashEntries] = useState(() => {
-    try {
-      return JSON.parse(localStorage.getItem('sd_cash_entries') || '[]');
-    } catch {
-      return [];
-    }
-  });
+  const [cashEntries, setCashEntries] = useState([]);
   const [filter, setFilter] = useState(() => {
     const t = searchParams.get('tab');
     return t === 'daily' || t === 'pending' || t === 'synced' ? t : 'all';
@@ -52,26 +64,24 @@ export default function BillsPage() {
       setFilter(t);
     }
   }, [searchParams]);
-  const [counterFilter, setCounterFilter] = useState('all');
+  const [counterFilter, setCounterFilter] = useState('all'); // staff have no choice: always their own
+  const [payFilter, setPayFilter] = useState(() => {
+    const way = searchParams.get('pay');
+    return ['cash', 'upi', 'card', 'udhaar'].includes(way) ? way : 'all';
+  });
   const [dateFilter, setDateFilter] = useState('');
   const [search, setSearch] = useState('');
   const [page, setPage] = useState(1);
   const [selectedBill, setSelectedBill] = useState(null);
   const [reportMode, setReportMode] = useState('day'); // 'day' | 'month'
-  const [reportDate, setReportDate] = useState(() => new Date().toISOString().slice(0, 10));
-  const [reportMonth, setReportMonth] = useState(() => new Date().toISOString().slice(0, 7));
+  const [reportDate, setReportDate] = useState(() => localDay(new Date()));
+  const [reportMonth, setReportMonth] = useState(() => localDay(new Date()).slice(0, 7));
 
   async function loadBills(shouldPull = false) {
     if (shouldPull && navigator.onLine && localStorage.getItem('sd_token')) {
-      const [, cRes] = await Promise.all([
-        pullLatestFromCloud().catch(() => {}),
-        cashApi.list().catch(() => null),
-      ]);
-      if (cRes?.data?.entries) {
-        setCashEntries(cRes.data.entries);
-        localStorage.setItem('sd_cash_entries', JSON.stringify(cRes.data.entries));
-      }
+      await pullLatestFromCloud().catch(() => {});
     }
+    if (isOwner) setCashEntries(await loadCashEntries({ online: shouldPull }));
     await dedupeCustomersAndBills();
     const [all, prods, custs, txns] = await Promise.all([
       db.bills.orderBy('createdAt').reverse().toArray(),
@@ -79,23 +89,24 @@ export default function BillsPage() {
       db.customers.toArray(),
       db.udhaarTransactions.toArray(),
     ]);
-    setBills(all);
+    setAllBills(all);
     setProducts(prods);
     setCustomers(custs);
     setUdhaarTxns(txns);
-    const pending = all.filter((b) => b.syncStatus === 'pending').length;
-    dispatch(setPendingSyncCount(pending));
+    dispatch(setPendingSyncCount(await countPending()));
   }
 
   useEffect(() => {
-    loadBills(true);
+    // Show the bills on this device at once; the network can take its time
+    loadBills().then(() => loadBills(true));
   }, []);
+  // Udhaar collected or bills made on another counter appear without reloading the page
+  useAutoRefresh(() => loadBills(true));
 
   const stats = useMemo(() => {
     const scoped = bills.filter((b) => {
       if (counterFilter === 'all') return true;
-      const code = b.counterCode || b.invoiceNumber?.split('-')[1] || 'C1';
-      return code === counterFilter;
+      return billCounter(b) === counterFilter;
     });
     const activeBills = scoped.filter(
       (b) => b.status !== 'returned' && b.status !== 'cancelled'
@@ -103,36 +114,12 @@ export default function BillsPage() {
     const totalSales = activeBills.reduce((sum, b) => sum + (b.grandTotal || 0), 0);
     const gstTotal = activeBills.reduce((sum, b) => sum + (b.gstTotal || 0), 0);
 
-    // Map customer id/_id -> normalized 10-digit phone for accurate cross-linking
-    const custPhoneById = new Map();
-    const custByPhone = new Map();
-    for (const c of customers) {
-      const p = String(c.phone || '').replace(/\D/g, '').slice(-10);
-      if (c.id && p) custPhoneById.set(String(c.id), p);
-      if (c._id && p) custPhoneById.set(String(c._id), p);
-      if (p) custByPhone.set(p, c);
-    }
-
-    // Phones that have an Udhaar bill in the currently selected counter scope
-    const scopedUdhaarPhones = new Set();
-    for (const b of activeBills) {
-      const amt = Number(
-        b.payment?.udhaarAmount ?? (b.payment?.mode === 'udhaar' ? b.grandTotal : 0) ?? 0
-      );
-      if (amt > 0 || b.payment?.mode === 'udhaar') {
-        const p = String(b.customer?.phone || '').replace(/\D/g, '').slice(-10);
-        if (p) scopedUdhaarPhones.add(p);
-      }
-    }
-
-    const isTxnInScope = (t) => {
-      if (t.type !== 'payment') return false;
-      if (counterFilter === 'all') return true;
-      const phone = custPhoneById.get(String(t.customerId || ''));
-      return phone ? scopedUdhaarPhones.has(phone) : false;
-    };
-
-    const paymentTxns = udhaarTxns.filter(isTxnInScope);
+    // Udhaar of one counter: the customers who took it there, and the payments taken there
+    const counter = isOwner ? counterFilter : myCounter;
+    const customerIds = counter === 'all' ? null : udhaarCustomerIds(counter, customers, activeBills, udhaarTxns);
+    const paymentTxns = customerIds
+      ? paymentsAtCounter(counter, udhaarTxns, customerIds)
+      : udhaarTxns.filter(isUdhaarPayment);
     const udhaarCashCollected = paymentTxns
       .filter((t) => String(t.mode || '').toLowerCase() === 'cash')
       .reduce((s, t) => s + Number(t.amount || 0), 0);
@@ -142,40 +129,21 @@ export default function BillsPage() {
     const udhaarOtherCollected = paymentTxns
       .filter((t) => {
         const m = String(t.mode || '').toLowerCase();
-        return m !== 'cash' && m !== 'upi' && m !== 'return_reversal';
+        return m !== 'cash' && m !== 'upi';
       })
       .reduce((s, t) => s + Number(t.amount || 0), 0);
 
     // Udhaar collected on today (or on dateFilter if owner picked a specific day)
-    const todayIso = new Date().toISOString().slice(0, 10);
+    const todayIso = localDay(new Date());
     const targetDayIso = dateFilter || todayIso;
-    const udhaarCollectedToday = paymentTxns
-      .filter((t) => (t.createdAt || '').slice(0, 10) === todayIso)
-      .reduce((s, t) => s + Number(t.amount || 0), 0);
     const udhaarCollectedTargetDay = paymentTxns
-      .filter((t) => (t.createdAt || '').slice(0, 10) === targetDayIso)
+      .filter((t) => localDay(t.createdAt) === targetDayIso)
       .reduce((s, t) => s + Number(t.amount || 0), 0);
 
-    const cashTotal =
-      activeBills.reduce((sum, b) => sum + (b.payment?.cashAmount || 0), 0) + udhaarCashCollected;
-    const upiTotal =
-      activeBills.reduce((sum, b) => sum + (b.payment?.upiAmount || 0), 0) + udhaarUpiCollected;
-    const udhaarBilledTotal = activeBills.reduce(
-      (sum, b) =>
-        sum +
-        Number(
-          b.payment?.udhaarAmount ?? (b.payment?.mode === 'udhaar' ? b.grandTotal : 0) ?? 0
-        ),
-      0
-    );
+    const udhaarBilledTotal = activeBills.reduce((sum, b) => sum + udhaarGiven(b), 0);
 
     // Actual remaining Udhaar balance from customers (scoped to counter when filtered)
-    const relevantCustomers =
-      counterFilter === 'all'
-        ? customers
-        : Array.from(scopedUdhaarPhones)
-            .map((p) => custByPhone.get(p))
-            .filter(Boolean);
+    const relevantCustomers = customerIds ? customers.filter((c) => customerIds.has(String(c.id))) : customers;
 
     const pendingUdhaarDue = Math.max(
       0,
@@ -187,12 +155,14 @@ export default function BillsPage() {
       (c) => Number(c.udhaarBalance || 0) > 0
     ).length;
 
-    const udhaarCollectedFromTxns =
-      udhaarCashCollected + udhaarUpiCollected + udhaarOtherCollected;
-    const udhaarCollectedTotal = Math.max(
-      udhaarCollectedFromTxns,
-      Math.max(0, Math.round((udhaarBilledTotal - pendingUdhaarDue) * 100) / 100)
+    // Only recorded payments count. Guessing the rest from balances showed money nobody had paid.
+    const udhaarCollectedTotal = round2(
+      udhaarCashCollected + udhaarUpiCollected + udhaarOtherCollected
     );
+    const cashTotal =
+      activeBills.reduce((sum, b) => sum + paidOnBill(b, 'cash'), 0) + udhaarCashCollected;
+    const upiTotal =
+      activeBills.reduce((sum, b) => sum + paidOnBill(b, 'upi'), 0) + udhaarUpiCollected;
     const pendingCount = scoped.filter((b) => b.syncStatus === 'pending').length;
 
     return {
@@ -207,13 +177,12 @@ export default function BillsPage() {
       udhaarCount: pendingUdhaarCount,
       udhaarBilledTotal,
       udhaarCollectedTotal,
-      udhaarCollectedToday,
       udhaarCollectedTargetDay,
       targetDayIso,
       isCustomDay: Boolean(dateFilter),
       pendingCount,
     };
-  }, [bills, counterFilter, customers, udhaarTxns, dateFilter]);
+  }, [bills, counterFilter, customers, udhaarTxns, dateFilter, isOwner, myCounter]);
 
   const customerBalanceByPhone = useMemo(() => {
     const map = new Map();
@@ -225,31 +194,31 @@ export default function BillsPage() {
   }, [customers]);
 
   async function handleReturnBill(bill) {
-    const updated = await returnOrCancelBill(bill.id, 'returned', 'Customer return');
-    if (updated) {
-      if (navigator.onLine && localStorage.getItem('sd_token')) {
-        try {
-          await billApi.returnBill(bill._id || bill.clientTxnId || bill.id, {
-            status: 'returned',
-            reason: 'Customer return',
-          });
-        } catch {
-          // ignore network error; local DB is already updated
-        }
-      }
-      setSelectedBill(updated);
-      await loadBills();
-      dispatch(
-        showToast({
-          message: `Bill ${bill.invoiceNumber} returned — stock, gross sales & profit updated.`,
-          type: 'info',
-        })
-      );
+    if (!isOwner && user?.permissions?.canBill === false) {
+      dispatch(showToast({ message: tr('Billing is turned off for your login.'), type: 'error' }));
+      return;
     }
+    const question = tr('Return bill {0} for {1}? Stock goes back and any Udhaar on it is removed. This cannot be undone.', bill.invoiceNumber, formatINR(bill.grandTotal));
+    if (!window.confirm(question)) return;
+    const updated = await returnOrCancelBill(bill.id, 'returned', 'Customer return');
+    if (!updated) return;
+    setSelectedBill(updated);
+    const problem = await uploadNow();
+    await loadBills();
+    dispatch(
+      showToast(
+        problem
+          ? { message: problem, type: 'error' }
+          : {
+              message: tr('Bill {0} returned. The stock is back.', bill.invoiceNumber),
+              type: 'info',
+            }
+      )
+    );
   }
 
   const counters = useMemo(() => {
-    const s = new Set(bills.map((b) => b.counterCode || b.invoiceNumber?.split('-')[1] || 'C1'));
+    const s = new Set(bills.map(billCounter));
     return Array.from(s).sort();
   }, [bills]);
 
@@ -257,11 +226,9 @@ export default function BillsPage() {
     const q = search.trim().toLowerCase();
     return bills.filter((b) => {
       if (filter !== 'all' && filter !== 'daily' && b.syncStatus !== filter) return false;
-      if (counterFilter !== 'all') {
-        const code = b.counterCode || b.invoiceNumber?.split('-')[1] || 'C1';
-        if (code !== counterFilter) return false;
-      }
-      if (dateFilter && (b.createdAt || '').slice(0, 10) !== dateFilter) return false;
+      if (counterFilter !== 'all' && billCounter(b) !== counterFilter) return false;
+      if (payFilter !== 'all' && paidOnBill(b, payFilter) <= 0) return false;
+      if (dateFilter && localDay(b.createdAt) !== dateFilter) return false;
       if (q) {
         const inv = (b.invoiceNumber || '').toLowerCase();
         const cname = (b.customer?.name || '').toLowerCase();
@@ -270,11 +237,11 @@ export default function BillsPage() {
       }
       return true;
     });
-  }, [bills, filter, counterFilter, dateFilter, search]);
+  }, [bills, filter, counterFilter, payFilter, dateFilter, search]);
 
   useEffect(() => {
     setPage(1);
-  }, [filter, counterFilter, dateFilter, search]);
+  }, [filter, counterFilter, payFilter, dateFilter, search]);
 
   const paginatedBills = useMemo(() => {
     const totalPages = Math.max(1, Math.ceil(filteredBills.length / BILLS_PER_PAGE));
@@ -291,15 +258,13 @@ export default function BillsPage() {
     const dayMap = new Map();
     for (const bill of bills) {
       if (bill.status === 'returned' || bill.status === 'cancelled') continue;
-      if (counterFilter !== 'all') {
-        const code = bill.counterCode || bill.invoiceNumber?.split('-')[1] || 'C1';
-        if (code !== counterFilter) continue;
-      }
-      const iso = (bill.createdAt || '').slice(0, 10);
+      if (counterFilter !== 'all' && billCounter(bill) !== counterFilter) continue;
+      const iso = localDay(bill.createdAt);
       if (!iso) continue;
       const entry = dayMap.get(iso) || { date: iso, bills: 0, sales: 0, grossProfit: 0, expenses: 0 };
       entry.bills += 1;
       entry.sales += Number(bill.grandTotal || 0);
+      entry.grossProfit -= Number(bill.billDiscountAmount || 0);
       for (const item of bill.items || []) {
         const prod = productMap.get(item.productId);
         const unitCost =
@@ -314,7 +279,7 @@ export default function BillsPage() {
     for (const ce of cashEntries) {
       if (ce.type !== 'out') continue;
       if (counterFilter !== 'all' && (ce.counterCode || 'OWNER') !== counterFilter) continue;
-      const iso = (ce.entryDate || ce.createdAt || '').slice(0, 10);
+      const iso = localDay(ce.entryDate || ce.createdAt);
       if (!iso) continue;
       const entry = dayMap.get(iso) || { date: iso, bills: 0, sales: 0, grossProfit: 0, expenses: 0 };
       entry.expenses += Number(ce.amount || 0);
@@ -340,11 +305,8 @@ export default function BillsPage() {
     const targetPrefix = reportMode === 'day' ? reportDate : reportMonth;
     const matchedBills = bills.filter((b) => {
       if (b.status === 'returned' || b.status === 'cancelled') return false;
-      if (counterFilter !== 'all') {
-        const code = b.counterCode || b.invoiceNumber?.split('-')[1] || 'C1';
-        if (code !== counterFilter) return false;
-      }
-      return (b.createdAt || '').slice(0, targetPrefix.length) === targetPrefix;
+      if (counterFilter !== 'all' && billCounter(b) !== counterFilter) return false;
+      return localDay(b.createdAt).slice(0, targetPrefix.length) === targetPrefix;
     });
 
     let totalSales = 0;
@@ -357,9 +319,10 @@ export default function BillsPage() {
 
     for (const b of matchedBills) {
       totalSales += Number(b.grandTotal || 0);
-      cashSales += Number(b.payment?.cashAmount || 0);
-      upiSales += Number(b.payment?.upiAmount || 0);
-      udhaarSales += Number(b.payment?.udhaarAmount || 0);
+      cashSales += paidOnBill(b, 'cash');
+      upiSales += paidOnBill(b, 'upi');
+      udhaarSales += paidOnBill(b, 'udhaar');
+      grossProfit -= Number(b.billDiscountAmount || 0);
       for (const item of b.items || []) {
         const prod = productMap.get(item.productId);
         const unitCost =
@@ -392,7 +355,7 @@ export default function BillsPage() {
       .filter((ce) => {
         if (ce.type !== 'out') return false;
         if (counterFilter !== 'all' && (ce.counterCode || 'OWNER') !== counterFilter) return false;
-        return (ce.entryDate || ce.createdAt || '').slice(0, targetPrefix.length) === targetPrefix;
+        return localDay(ce.entryDate || ce.createdAt).slice(0, targetPrefix.length) === targetPrefix;
       })
       .reduce((s, ce) => s + Number(ce.amount || 0), 0);
 
@@ -440,22 +403,22 @@ export default function BillsPage() {
 
   function buildPeriodWhatsAppUrl() {
     const lines = [
-      `*${shop?.name || 'SmartDukaan Store'} — ${reportMode === 'day' ? 'Daily' : 'Monthly'} Sales & Profit Report*`,
+      `*${shop?.name || 'SmartDukaan Store'} — ${reportMode === 'day' ? 'Daily' : 'Monthly'} Sales ${isOwner ? '& Profit ' : ''}Report*`,
       shop?.gstin ? `GSTIN: ${shop.gstin}` : null,
       `Period: *${periodReport.periodLabel}*`,
-      counterFilter !== 'all' ? `Counter: ${counterFilter}` : 'All Counters',
+      !isOwner ? `Counter: ${myCounter}` : counterFilter !== 'all' ? `Counter: ${counterFilter}` : 'All Counters',
       `--------------------------------`,
       `Total Bills: *${periodReport.billCount}*`,
       `Products Sold: *${periodReport.totalUnits}*`,
       `Total Sales: *${formatINR(periodReport.totalSales)}*`,
       `Cash: ${formatINR(periodReport.cashSales)} | UPI: ${formatINR(periodReport.upiSales)} | Udhaar: ${formatINR(periodReport.udhaarSales)}`,
-      `Est. Gross Profit: *${formatINR(periodReport.grossProfit)}*`,
-      periodReport.expenses > 0 ? `Shop Expenses: -${formatINR(periodReport.expenses)}` : null,
-      `*Net Profit: ${formatINR(periodReport.netProfit)}*`,
+      isOwner ? `Est. Gross Profit: *${formatINR(periodReport.grossProfit)}*` : null,
+      isOwner && periodReport.expenses > 0 ? `Shop Expenses: -${formatINR(periodReport.expenses)}` : null,
+      isOwner ? `*Net Profit: ${formatINR(periodReport.netProfit)}*` : null,
       periodReport.productRows.length > 0 ? `--------------------------------` : null,
       ...periodReport.productRows
         .slice(0, 12)
-        .map((p) => `• ${p.name} (${p.qtyLabel}) — ${formatINR(p.sales)} | Profit: ${formatINR(p.profit)}`),
+        .map((p) => `• ${p.name} (${p.qtyLabel}) — ${formatINR(p.sales)}${isOwner ? ` | Profit: ${formatINR(p.profit)}` : ''}`),
     ]
       .filter(Boolean)
       .join('\n');
@@ -471,7 +434,7 @@ export default function BillsPage() {
           <td style="padding:6px 8px;border-bottom:1px solid #e2e8f0">${p.name}</td>
           <td style="padding:6px 8px;border-bottom:1px solid #e2e8f0">${p.qtyLabel}</td>
           <td style="padding:6px 8px;border-bottom:1px solid #e2e8f0;text-align:right">${formatINR(p.sales)}</td>
-          <td style="padding:6px 8px;border-bottom:1px solid #e2e8f0;text-align:right;color:#059669;font-weight:700">${formatINR(p.profit)}</td>
+          ${isOwner ? `<td style="padding:6px 8px;border-bottom:1px solid #e2e8f0;text-align:right;color:#059669;font-weight:700">${formatINR(p.profit)}</td>` : ''}
         </tr>`
       )
       .join('');
@@ -479,18 +442,18 @@ export default function BillsPage() {
       <body style="font-family:system-ui,sans-serif;padding:24px;color:#0f172a">
         <h2 style="margin:0">${shop?.name || 'SmartDukaan Store'}</h2>
         <p style="margin:4px 0 12px;color:#64748b;font-size:13px">${shop?.address || ''} ${shop?.gstin ? `• GSTIN: ${shop.gstin}` : ''}</p>
-        <h3 style="margin:0 0 8px">${reportMode === 'day' ? 'Daily' : 'Monthly'} Sales & Profit Report — ${periodReport.periodLabel}</h3>
+        <h3 style="margin:0 0 8px">${reportMode === 'day' ? 'Daily' : 'Monthly'} Sales ${isOwner ? '& Profit ' : ''}Report — ${periodReport.periodLabel}${isOwner ? '' : ` (Counter ${myCounter})`}</h3>
         <div style="display:flex;gap:12px;flex-wrap:wrap;margin:12px 0 18px">
           <div style="border:1px solid #e2e8f0;border-radius:10px;padding:10px 14px"><small>Total Bills</small><br/><strong>${periodReport.billCount}</strong></div>
           <div style="border:1px solid #e2e8f0;border-radius:10px;padding:10px 14px"><small>Products Sold</small><br/><strong>${periodReport.totalUnits}</strong></div>
           <div style="border:1px solid #e2e8f0;border-radius:10px;padding:10px 14px"><small>Total Sales</small><br/><strong>${formatINR(periodReport.totalSales)}</strong></div>
-          <div style="border:1px solid #e2e8f0;border-radius:10px;padding:10px 14px"><small>Est. Profit</small><br/><strong style="color:#0d9488">${formatINR(periodReport.grossProfit)}</strong></div>
+          ${isOwner ? `<div style="border:1px solid #e2e8f0;border-radius:10px;padding:10px 14px"><small>Est. Profit</small><br/><strong style="color:#0d9488">${formatINR(periodReport.grossProfit)}</strong></div>
           <div style="border:1px solid #e2e8f0;border-radius:10px;padding:10px 14px"><small>Expenses</small><br/><strong style="color:#dc2626">-${formatINR(periodReport.expenses)}</strong></div>
-          <div style="border:1px solid #0d9488;border-radius:10px;padding:10px 14px"><small>Net Profit</small><br/><strong style="color:#059669">${formatINR(periodReport.netProfit)}</strong></div>
+          <div style="border:1px solid #0d9488;border-radius:10px;padding:10px 14px"><small>Net Profit</small><br/><strong style="color:#059669">${formatINR(periodReport.netProfit)}</strong></div>` : ''}
         </div>
         <table style="width:100%;border-collapse:collapse;font-size:13px">
           <thead><tr style="background:#f8fafc;text-align:left">
-            <th style="padding:8px">Product</th><th style="padding:8px">Qty Sold</th><th style="padding:8px;text-align:right">Sales (₹)</th><th style="padding:8px;text-align:right">Est. Profit (₹)</th>
+            <th style="padding:8px">Product</th><th style="padding:8px">Qty Sold</th><th style="padding:8px;text-align:right">Sales (₹)</th>${isOwner ? '<th style="padding:8px;text-align:right">Est. Profit (₹)</th>' : ''}
           </tr></thead>
           <tbody>${rowsHtml || '<tr><td colspan="4" style="padding:16px;text-align:center;color:#94a3b8">No items sold in this period</td></tr>'}</tbody>
         </table>
@@ -502,7 +465,7 @@ export default function BillsPage() {
 
   async function handleSyncNow() {
     if (!isOnline) {
-      dispatch(showToast({ message: 'You are currently offline.', type: 'info' }));
+      dispatch(showToast({ message: tr('No internet right now.'), type: 'info' }));
       return;
     }
     dispatch(setIsSyncing(true));
@@ -514,8 +477,8 @@ export default function BillsPage() {
         showToast({
           message:
             res.syncedCount > 0
-              ? `Synced ${res.syncedCount} bill(s) & refreshed all counters!`
-              : 'Synced & refreshed all counters!',
+              ? tr('{0} bill(s) uploaded', res.syncedCount)
+              : tr('Everything is up to date'),
           type: 'success',
         })
       );
@@ -530,10 +493,12 @@ export default function BillsPage() {
         <div>
           <h1 className="text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
             <ReceiptText className="h-6 w-6 text-teal-600" />
-            Bills & Offline Sync
+            {tr('Bills')}
           </h1>
           <p className="text-xs sm:text-sm text-slate-500">
-            All bills are saved locally in IndexedDB and synced idempotently by transaction ID
+            {isOwner
+              ? tr('All your bills, and what you sold each day')
+              : tr('Only the bills of your counter ({0})', myCounter)}
           </p>
         </div>
 
@@ -544,7 +509,7 @@ export default function BillsPage() {
           className="flex items-center justify-center gap-2 rounded-2xl bg-teal-600 px-4 py-2.5 text-xs font-bold text-white shadow-md hover:bg-teal-700 disabled:opacity-50"
         >
           <RefreshCw className={`h-4 w-4 ${isSyncing ? 'animate-spin' : ''}`} />
-          Sync Pending ({stats.pendingCount})
+          {tr('Upload now ({0})', stats.pendingCount)}
         </button>
       </div>
 
@@ -553,41 +518,43 @@ export default function BillsPage() {
         <div className="rounded-2xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
           <p className="text-xs font-semibold text-slate-500 flex items-center gap-1">
             <IndianRupee className="h-3.5 w-3.5 text-teal-600" />
-            Total Sales
+            {tr('Total Sales')}
           </p>
           <p className="mt-1 text-xl font-extrabold text-slate-900 dark:text-white">
             {formatINR(stats.totalSales)}
           </p>
-          <p className="mt-0.5 text-[11px] font-medium text-slate-400">
-            GST Collected: {formatINR(stats.gstTotal)}
+          <p className="mt-0.5 text-xs font-medium text-slate-400">
+            {tr('GST in this: {0}', formatINR(stats.gstTotal))}
           </p>
         </div>
         <div className="rounded-2xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
           <p className="text-xs font-semibold text-slate-500 flex items-center gap-1">
             <FileText className="h-3.5 w-3.5 text-slate-500" />
-            Total Bills
+            {tr('Number of bills')}
           </p>
           <p className="mt-1 text-xl font-extrabold text-slate-900 dark:text-white">
             {stats.totalCount}
           </p>
         </div>
         <div className="rounded-2xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
-          <p className="text-xs font-semibold text-slate-500">Cash / UPI Collected</p>
+          <p className="text-xs font-semibold text-slate-500">{tr('Cash / UPI received')}</p>
           <p className="mt-1 text-sm font-extrabold text-slate-900 dark:text-white">
             {formatINR(stats.cashTotal)} <span className="text-slate-400">/</span>{' '}
             <span className="text-teal-600">{formatINR(stats.upiTotal)}</span>
           </p>
-          {stats.udhaarCashCollected > 0 && (
-            <p className="mt-0.5 text-[10px] font-medium text-emerald-600">
-              incl. {formatINR(stats.udhaarCashCollected)} Udhaar cash collected
+          {showUdhaar && stats.udhaarCashCollected > 0 && (
+            <p className="mt-0.5 text-xs font-medium text-emerald-600">
+              {tr('with {0} Udhaar paid in cash', formatINR(stats.udhaarCashCollected))}
             </p>
           )}
-          {stats.udhaarUpiCollected > 0 && (
-            <p className="mt-0.5 text-[10px] font-medium text-teal-600">
-              incl. {formatINR(stats.udhaarUpiCollected)} Udhaar UPI collected
+          {showUdhaar && stats.udhaarUpiCollected > 0 && (
+            <p className="mt-0.5 text-xs font-medium text-teal-600">
+              {tr('with {0} Udhaar paid by UPI', formatINR(stats.udhaarUpiCollected))}
             </p>
           )}
         </div>
+        {showUdhaar && (
+        <>
         <div
           className={`rounded-2xl border p-4 ${
             stats.udhaarTotal > 0
@@ -602,7 +569,7 @@ export default function BillsPage() {
                 : 'text-emerald-700 dark:text-emerald-300'
             }`}
           >
-            Udhaar Due ({stats.udhaarCount})
+            {tr('Udhaar to collect ({0})', stats.udhaarCount)}
           </p>
           <p
             className={`mt-1 text-xl font-extrabold ${
@@ -613,35 +580,37 @@ export default function BillsPage() {
           >
             {formatINR(stats.udhaarTotal)}
           </p>
-          {stats.udhaarBilledTotal > 0 && (
-            <p className="mt-0.5 text-[10px] font-medium text-slate-500">
-              Billed: {formatINR(stats.udhaarBilledTotal)} • Paid: {formatINR(stats.udhaarCollectedTotal)}
+          {isOwner && stats.udhaarBilledTotal > 0 && (
+            <p className="mt-0.5 text-xs font-medium text-slate-500">
+              {tr('Given: {0} • Paid: {1}', formatINR(stats.udhaarBilledTotal), formatINR(stats.udhaarCollectedTotal))}
             </p>
           )}
         </div>
         <div className="col-span-2 sm:col-span-1 rounded-2xl border border-emerald-200 bg-emerald-50/50 p-4 dark:border-emerald-900/50 dark:bg-emerald-950/20">
           <p className="text-xs font-semibold text-emerald-700 dark:text-emerald-300">
             {stats.isCustomDay
-              ? `Udhaar Collected (${new Date(stats.targetDayIso + 'T00:00:00').toLocaleDateString('en-IN', { day: '2-digit', month: 'short' })})`
-              : 'Udhaar Collected Today'}
+              ? tr('Udhaar Collected ({0})', new Date(stats.targetDayIso + 'T00:00:00').toLocaleDateString('en-IN', { day: '2-digit', month: 'short' }))
+              : tr('Udhaar Collected Today')}
           </p>
           <p className="mt-1 text-xl font-extrabold text-emerald-600 dark:text-emerald-400">
             {formatINR(stats.udhaarCollectedTargetDay)}
           </p>
-          <p className="mt-0.5 text-[10px] font-medium text-slate-500">
-            All-time collected: {formatINR(stats.udhaarCollectedTotal)}
+          <p className="mt-0.5 text-xs font-medium text-slate-500">
+            {tr('Collected till now: {0}', formatINR(stats.udhaarCollectedTotal))}
           </p>
         </div>
+        </>
+        )}
       </div>
 
       {/* Filter Tabs & Counter Filter */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2 flex-wrap">
           {[
-            { id: 'all', label: `All (${bills.length})` },
-            { id: 'pending', label: `Pending Sync (${stats.pendingCount})` },
-            { id: 'synced', label: `Synced (${bills.length - stats.pendingCount})` },
-            { id: 'daily', label: 'Daily Sales & Profit' },
+            { id: 'all', label: tr('All ({0})', bills.length) },
+            { id: 'pending', label: tr('Not uploaded yet ({0})', stats.pendingCount) },
+            { id: 'synced', label: tr('Uploaded ({0})', bills.length - stats.pendingCount) },
+            { id: 'daily', label: tr('Sales by day') },
           ].map((tab) => (
             <button
               key={tab.id}
@@ -667,7 +636,7 @@ export default function BillsPage() {
                   type="text"
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
-                  placeholder="Search invoice #, name, phone..."
+                  placeholder={tr('Bill number, name or mobile')}
                   className="w-full rounded-xl border border-slate-200 bg-white py-2 pl-8 pr-8 text-xs font-medium text-slate-800 placeholder:text-slate-400 focus:border-teal-500 focus:outline-none dark:border-slate-800 dark:bg-slate-900 dark:text-slate-100"
                 />
                 {search && (
@@ -685,14 +654,14 @@ export default function BillsPage() {
                   type="date"
                   value={dateFilter}
                   onChange={(e) => setDateFilter(e.target.value)}
-                  title="Filter bills by date"
+                  title={tr('Choose a date')}
                   className="rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs font-bold text-slate-700 focus:border-teal-500 focus:outline-none dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200"
                 />
                 {dateFilter && (
                   <button
                     type="button"
                     onClick={() => setDateFilter('')}
-                    title="Clear date filter"
+                    title={tr('Show all dates')}
                     className="ml-1 rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 cursor-pointer dark:hover:bg-slate-800"
                   >
                     <X className="h-3.5 w-3.5" />
@@ -701,16 +670,30 @@ export default function BillsPage() {
               </div>
             </>
           )}
-          {counters.length > 0 && (
+          {filter !== 'daily' && (
+            <select
+              value={payFilter}
+              onChange={(e) => setPayFilter(e.target.value)}
+              aria-label={tr('How the customer paid')}
+              className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-700 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200"
+            >
+              <option value="all">{tr('All payments')}</option>
+              <option value="cash">{tr('Cash')}</option>
+              <option value="upi">{tr('UPI / Online')}</option>
+              <option value="card">{tr('Card')}</option>
+              <option value="udhaar">{tr('Udhaar')}</option>
+            </select>
+          )}
+          {isOwner && counters.length > 0 && (
             <select
               value={counterFilter}
               onChange={(e) => setCounterFilter(e.target.value)}
               className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-700 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200"
             >
-              <option value="all">All Counters</option>
+              <option value="all">{tr('All counters')}</option>
               {counters.map((c) => (
                 <option key={c} value={c}>
-                  Counter {c}
+                  {tr('Counter {0}', c)}
                 </option>
               ))}
             </select>
@@ -735,7 +718,7 @@ export default function BillsPage() {
                         : 'text-slate-600 dark:text-slate-300'
                     }`}
                   >
-                    Whole Day
+                    {tr('One day')}
                   </button>
                   <button
                     type="button"
@@ -746,7 +729,7 @@ export default function BillsPage() {
                         : 'text-slate-600 dark:text-slate-300'
                     }`}
                   >
-                    1 Month
+                    {tr('One month')}
                   </button>
                 </div>
 
@@ -774,7 +757,7 @@ export default function BillsPage() {
                   className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
                 >
                   <Printer className="h-3.5 w-3.5 text-teal-600" />
-                  PDF / Print Report
+                  {tr('Print or save PDF')}
                 </button>
                 <a
                   href={buildPeriodWhatsAppUrl()}
@@ -783,47 +766,51 @@ export default function BillsPage() {
                   className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-emerald-700"
                 >
                   <MessageCircle className="h-3.5 w-3.5" />
-                  Send on WhatsApp
+                  {tr('Send on WhatsApp')}
                 </a>
               </div>
             </div>
 
             <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 text-xs">
               <div className="rounded-xl bg-slate-50 p-3 dark:bg-slate-800/60">
-                <p className="text-[11px] text-slate-500">Bills</p>
+                <p className="text-xs text-slate-500">{tr('Bills')}</p>
                 <p className="text-base font-extrabold text-slate-900 dark:text-white">{periodReport.billCount}</p>
               </div>
               <div className="rounded-xl bg-slate-50 p-3 dark:bg-slate-800/60">
-                <p className="text-[11px] text-slate-500">Products Sold</p>
+                <p className="text-xs text-slate-500">{tr('Items sold')}</p>
                 <p className="text-base font-extrabold text-slate-900 dark:text-white">{periodReport.totalUnits}</p>
               </div>
               <div className="rounded-xl bg-slate-50 p-3 dark:bg-slate-800/60">
-                <p className="text-[11px] text-slate-500">Total Sales</p>
+                <p className="text-xs text-slate-500">{tr('Total Sales')}</p>
                 <p className="text-base font-extrabold text-slate-900 dark:text-white">{formatINR(periodReport.totalSales)}</p>
               </div>
+              {isOwner && (
+              <>
               <div className="rounded-xl bg-teal-50 p-3 dark:bg-teal-950/40">
-                <p className="text-[11px] text-teal-700 dark:text-teal-300">Est. Profit</p>
+                <p className="text-xs text-teal-700 dark:text-teal-300">{tr('Profit (estimate)')}</p>
                 <p className="text-base font-extrabold text-teal-600">{formatINR(periodReport.grossProfit)}</p>
               </div>
               <div className="rounded-xl bg-rose-50 p-3 dark:bg-rose-950/40">
-                <p className="text-[11px] text-rose-700 dark:text-rose-300">Expenses</p>
+                <p className="text-xs text-rose-700 dark:text-rose-300">{tr('Expenses')}</p>
                 <p className="text-base font-extrabold text-rose-600">-{formatINR(periodReport.expenses)}</p>
               </div>
               <div className="rounded-xl bg-emerald-50 p-3 dark:bg-emerald-950/40">
-                <p className="text-[11px] text-emerald-700 dark:text-emerald-300">Net Profit</p>
+                <p className="text-xs text-emerald-700 dark:text-emerald-300">{tr('Profit after expenses')}</p>
                 <p className="text-base font-extrabold text-emerald-600">{formatINR(periodReport.netProfit)}</p>
               </div>
+              </>
+              )}
             </div>
 
             {periodReport.productRows.length > 0 && (
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-xs">
                   <thead>
-                    <tr className="border-b border-slate-100 text-[11px] font-bold text-slate-400 dark:border-slate-800">
-                      <th className="py-2 pr-3">Product Sold ({periodReport.periodLabel})</th>
-                      <th className="py-2 px-3">Qty Sold</th>
-                      <th className="py-2 px-3">Total Sales</th>
-                      <th className="py-2 pl-3 text-right">Est. Profit</th>
+                    <tr className="border-b border-slate-100 text-xs font-bold text-slate-400 dark:border-slate-800">
+                      <th className="py-2 pr-3">{tr('Items sold ({0})', periodReport.periodLabel)}</th>
+                      <th className="py-2 px-3">{tr('Quantity')}</th>
+                      <th className="py-2 px-3">{tr('Total Sales')}</th>
+                      {isOwner && <th className="py-2 pl-3 text-right">{tr('Profit (estimate)')}</th>}
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
@@ -832,7 +819,9 @@ export default function BillsPage() {
                         <td className="py-2 pr-3 font-bold text-slate-800 dark:text-slate-100">{pr.name}</td>
                         <td className="py-2 px-3 text-slate-500 font-semibold">{pr.qtyLabel}</td>
                         <td className="py-2 px-3 font-extrabold text-slate-900 dark:text-white">{formatINR(pr.sales)}</td>
-                        <td className="py-2 pl-3 text-right font-bold text-emerald-600">{formatINR(pr.profit)}</td>
+                        {isOwner && (
+                          <td className="py-2 pl-3 text-right font-bold text-emerald-600">{formatINR(pr.profit)}</td>
+                        )}
                       </tr>
                     ))}
                   </tbody>
@@ -846,25 +835,29 @@ export default function BillsPage() {
             <div>
               <h2 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
                 <CalendarDays className="h-4 w-4 text-teal-600" />
-                Daily Sales &amp; Profit History
+                {tr('Sales by day')}
               </h2>
-              <p className="text-xs text-slate-400">Day-by-day revenue, gross profit, and expenses</p>
+              <p className="text-xs text-slate-400">{isOwner ? tr('Sales, profit and expenses for each day') : tr('Sales of your counter for each day')}</p>
             </div>
-            <span className="text-xs font-bold text-slate-400">{dailyHistory.length} day(s)</span>
+            <span className="text-xs font-bold text-slate-400">{tr('{0} days', dailyHistory.length)}</span>
           </div>
           {dailyHistory.length === 0 ? (
-            <p className="text-xs text-slate-400 py-8 text-center">No daily sales recorded yet.</p>
+            <p className="text-xs text-slate-400 py-8 text-center">{tr('No sales yet.')}</p>
           ) : (
             <div className="overflow-x-auto">
               <table className="w-full text-left text-xs">
                 <thead>
-                  <tr className="border-b border-slate-100 text-[11px] font-bold text-slate-400 dark:border-slate-800">
-                    <th className="py-2 pr-3">Date</th>
-                    <th className="py-2 px-3">Bills</th>
-                    <th className="py-2 px-3">Day Sales</th>
-                    <th className="py-2 px-3">Est. Profit</th>
-                    <th className="py-2 px-3">Expenses</th>
-                    <th className="py-2 pl-3 text-right">Net Profit</th>
+                  <tr className="border-b border-slate-100 text-xs font-bold text-slate-400 dark:border-slate-800">
+                    <th className="py-2 pr-3">{tr('Date')}</th>
+                    <th className="py-2 px-3">{tr('Bills')}</th>
+                    <th className="py-2 px-3">{tr('Sales')}</th>
+                    {isOwner && (
+                      <>
+                        <th className="py-2 px-3">{tr('Profit (estimate)')}</th>
+                        <th className="py-2 px-3">{tr('Expenses')}</th>
+                        <th className="py-2 pl-3 text-right">{tr('Profit after expenses')}</th>
+                      </>
+                    )}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
@@ -881,6 +874,8 @@ export default function BillsPage() {
                       <td className="py-2.5 px-3 font-extrabold text-slate-900 dark:text-white">
                         {formatINR(d.sales)}
                       </td>
+                      {isOwner && (
+                      <>
                       <td className="py-2.5 px-3 font-bold text-teal-600">
                         {formatINR(d.grossProfit)}
                       </td>
@@ -894,6 +889,8 @@ export default function BillsPage() {
                       >
                         {formatINR(d.netProfit)}
                       </td>
+                      </>
+                      )}
                     </tr>
                   ))}
                 </tbody>
@@ -906,7 +903,7 @@ export default function BillsPage() {
       <div className="space-y-2.5">
         {filteredBills.length === 0 ? (
           <div className="rounded-2xl border border-dashed border-slate-300 py-12 text-center text-sm text-slate-400 dark:border-slate-800">
-            No bills in this view.
+            {tr('No bills here.')}
           </div>
         ) : (
           paginatedBills.map((bill) => (
@@ -919,11 +916,11 @@ export default function BillsPage() {
                   <span className="text-sm font-extrabold text-slate-900 dark:text-white font-mono">
                     {bill.invoiceNumber}
                   </span>
-                  <span className="rounded-md bg-teal-50 px-2 py-0.5 text-[10px] font-bold text-teal-700 dark:bg-teal-950/60 dark:text-teal-300">
-                    {bill.counterCode || bill.invoiceNumber?.split('-')[1] || 'C1'}
+                  <span className="rounded-md bg-teal-50 px-2 py-0.5 text-xs font-bold text-teal-700 dark:bg-teal-950/60 dark:text-teal-300">
+                    {billCounter(bill)}
                   </span>
                   <span
-                    className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                    className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-bold ${
                       bill.syncStatus === 'synced'
                         ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300'
                         : 'bg-amber-50 text-amber-700 dark:bg-amber-950/50 dark:text-amber-300'
@@ -934,11 +931,11 @@ export default function BillsPage() {
                     ) : (
                       <Clock className="h-3 w-3" />
                     )}
-                    {bill.syncStatus === 'synced' ? 'Synced' : 'Pending Sync'}
+                    {bill.syncStatus === 'synced' ? tr('Uploaded') : tr('Not uploaded yet')}
                   </span>
-                  {bill.payment?.mode === 'udhaar' ? (
+                  {bill.payment?.mode === 'udhaar' && bill.status !== 'returned' && bill.status !== 'cancelled' ? (
                     <span
-                      className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                      className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-bold ${
                         (() => {
                           const p = String(bill.customer?.phone || '').replace(/\D/g, '').slice(-10);
                           const bal = customerBalanceByPhone.get(p);
@@ -952,24 +949,23 @@ export default function BillsPage() {
                         const p = String(bill.customer?.phone || '').replace(/\D/g, '').slice(-10);
                         const bal = customerBalanceByPhone.get(p);
                         return p && bal !== undefined && bal <= 0
-                          ? 'Udhaar Paid'
-                          : 'Udhaar Pending';
+                          ? tr('Udhaar Paid')
+                          : tr('Udhaar not paid');
                       })()}
                     </span>
                   ) : (
-                    <span className="rounded-md bg-slate-100 px-2 py-0.5 text-[10px] font-bold uppercase text-slate-600 dark:bg-slate-800 dark:text-slate-300">
-                      {bill.payment?.mode}
+                    <span className="rounded-md bg-slate-100 px-2 py-0.5 text-xs font-bold uppercase text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                      {tr(payModeLabel(bill.payment?.mode))}
                     </span>
                   )}
                   {(bill.status === 'returned' || bill.status === 'cancelled') && (
-                    <span className="rounded-full bg-rose-100 px-2 py-0.5 text-[10px] font-bold uppercase text-rose-700 dark:bg-rose-950/60 dark:text-rose-300">
-                      {bill.status}
+                    <span className="rounded-full bg-rose-100 px-2 py-0.5 text-xs font-bold uppercase text-rose-700 dark:bg-rose-950/60 dark:text-rose-300">
+                      {tr('Returned')}
                     </span>
                   )}
                 </div>
                 <p className="text-xs text-slate-500">
-                  {bill.customer?.name || 'Walk-in Customer'} • {bill.items?.length || 0} items •{' '}
-                  {formatDateTime(bill.createdAt)}
+                  {tr('{0} • {1} items • {2}', customerName(bill) || tr('Walk-in customer'), bill.items?.length || 0, formatDateTime(bill.createdAt))}
                 </p>
               </div>
 
@@ -983,7 +979,7 @@ export default function BillsPage() {
                     target="_blank"
                     rel="noreferrer"
                     className="rounded-xl bg-emerald-50 p-2 text-emerald-600 hover:bg-emerald-100 dark:bg-emerald-950/50 dark:text-emerald-300"
-                    title="Share on WhatsApp"
+                    title={tr('Send on WhatsApp')}
                   >
                     <MessageCircle className="h-4 w-4" />
                   </a>
@@ -993,7 +989,7 @@ export default function BillsPage() {
                     className="flex items-center gap-1 rounded-xl border border-slate-200 px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
                   >
                     <Eye className="h-3.5 w-3.5" />
-                    View
+                    {tr('View')}
                   </button>
                 </div>
               </div>

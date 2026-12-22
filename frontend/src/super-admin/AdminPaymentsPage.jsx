@@ -35,6 +35,20 @@ export default function AdminPaymentsPage() {
     loadPayments(page);
   }
 
+  async function setPaymentStatus(p, next) {
+    const question =
+      next === 'successful'
+        ? `Confirm you received ${formatINR(p.amount)} from ${p.shopName}? Their ${p.planCode} plan starts now.`
+        : `Reject the ${p.planCode} request from ${p.shopName}?`;
+    if (!window.confirm(question)) return;
+    try {
+      await superAdminApi.updatePaymentStatus(p._id, { status: next });
+    } catch (err) {
+      window.alert(err.response?.data?.message || 'Could not update this payment.');
+    }
+    loadPayments(page);
+  }
+
   function exportCsv() {
     const headers = ['Txn ID', 'Shop', 'Owner', 'Plan', 'Amount', 'Method', 'Status', 'Date'];
     const rows = items.map((p) => [p.txnId, p.shopName, p.ownerName, p.planCode, p.amount, p.method, p.status, p.createdAt]);
@@ -104,6 +118,16 @@ export default function AdminPaymentsPage() {
                   <td className="px-4 py-3"><span className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold uppercase ${BADGE[p.status] || 'bg-slate-100'}`}>{p.status}</span></td>
                   <td className="px-4 py-3 text-slate-500">{formatDateTime(p.paidAt || p.createdAt)}</td>
                   <td className="px-4 py-3 text-right">
+                    {p.status === 'pending' && (
+                      <span className="inline-flex gap-1.5 whitespace-nowrap">
+                        <button type="button" onClick={() => setPaymentStatus(p, 'successful')} className="rounded-lg bg-emerald-50 px-2.5 py-1 text-[11px] font-bold text-emerald-700">
+                          Payment Received
+                        </button>
+                        <button type="button" onClick={() => setPaymentStatus(p, 'failed')} className="rounded-lg bg-rose-50 px-2.5 py-1 text-[11px] font-bold text-rose-700">
+                          Reject
+                        </button>
+                      </span>
+                    )}
                     {p.status === 'successful' && (
                       <button type="button" onClick={() => markRefunded(p)} className="rounded-lg bg-slate-100 px-2.5 py-1 text-[11px] font-bold hover:bg-slate-200 dark:bg-slate-800">
                         Refund

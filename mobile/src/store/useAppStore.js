@@ -1,13 +1,35 @@
 import { create } from 'zustand';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { sqliteDb } from '../services/sqlite';
-import { mobileApi } from '../services/api';
+import { SESSION_KEY, TOKEN_KEY, mobileApi, setSessionEndedHandler } from '../services/api';
+import * as sync from '../services/sync';
+import { counterOf, isOwnerUser, visibleBills } from '../utils/access';
 import { DEFAULT_SHOP } from '../utils/demoData';
-import { generateInvoiceNumber } from '../utils/formatters';
+import { Alert } from '../utils/dialogs';
+import { cleanPhone, toNumber } from '../utils/formatters';
+import { barcodeVariants } from '../utils/products';
 
-const SESSION_KEY = 'sd_mob_session';
-const TOKEN_KEY = 'sd_mob_token';
-const CASH_KEY = 'sd_mob_cash_entries';
+const BILLS_IN_MEMORY = 3000;
+
+function reportRefused() {
+  const [message] = sync.takeRefused();
+  if (message) Alert.alert('Not accepted by the server', message);
+}
+
+/** Asks first, because signing in again needs the password. */
+export async function confirmLogout() {
+  const waiting = await sync.countPending();
+  Alert.alert(
+    'Sign Out?',
+    waiting > 0
+      ? `${waiting} item(s) are not uploaded yet. They stay on this phone and upload when you sign in again.`
+      : 'You will need your mobile number and password to sign in again.',
+    [
+      { text: 'Cancel', style: 'cancel' },
+      { text: 'Sign Out', style: 'destructive', onPress: () => useAppStore.getState().logout() },
+    ]
+  );
+}
 
 export const useAppStore = create((set, get) => ({
   ready: false,
@@ -18,37 +40,46 @@ export const useAppStore = create((set, get) => ({
   customers: [],
   udhaarTxns: [],
   cashEntries: [],
+  pendingCount: 0,
 
   async init() {
+    setSessionEndedHandler(async (message) => {
+      if (!get().user) return;
+      await get().logout(); // unsynced work stays on the phone for the next sign-in
+      Alert.alert('Signed out', message);
+    });
     try {
-      const [rawSession, rawCash] = await Promise.all([
-        AsyncStorage.getItem(SESSION_KEY),
-        AsyncStorage.getItem(CASH_KEY),
-      ]);
-      const user = rawSession ? JSON.parse(rawSession) : null;
-      const cashEntries = rawCash ? JSON.parse(rawCash) : [];
-      const [shop, products, bills, customers, udhaarTxns] = await Promise.all([
-        sqliteDb.getShop(),
-        sqliteDb.getProducts(200),
-        sqliteDb.getBills(200),
-        sqliteDb.getCustomers(),
-        sqliteDb.getUdhaarTxns(),
-      ]);
-      set({ ready: true, user, shop, products, bills, customers, udhaarTxns, cashEntries });
-    } catch {
-      set({ ready: true });
+      await get().reloadFromSqlite();
+      set({ user: await sync.signedInUser() });
+    } catch (err) {
+      Alert.alert('Could not open saved data', `Please restart the app. (${err.message})`);
     }
+    set({ ready: true });
+    get().refreshInBackground();
   },
 
+  /** Screens get only what the signed-in person may see: staff, their own counter's bills and no cash book. */
   async reloadFromSqlite() {
-    const [shop, products, bills, customers, udhaarTxns] = await Promise.all([
-      sqliteDb.getShop(),
-      sqliteDb.getProducts(200),
-      sqliteDb.getBills(200),
-      sqliteDb.getCustomers(),
-      sqliteDb.getUdhaarTxns(),
-    ]);
-    set({ shop, products, bills, customers, udhaarTxns });
+    const [user, shop, products, bills, customers, udhaarTxns, cashEntries, pendingCount] =
+      await Promise.all([
+        sync.signedInUser(),
+        sqliteDb.getShop(),
+        sqliteDb.getProducts(),
+        sqliteDb.getBills(BILLS_IN_MEMORY),
+        sqliteDb.getCustomers(),
+        sqliteDb.getUdhaarTxns(),
+        sync.loadCashEntries(),
+        sync.countPending(),
+      ]);
+    set({
+      shop,
+      products,
+      bills: user ? visibleBills(bills, user) : [],
+      customers,
+      udhaarTxns,
+      cashEntries: user && isOwnerUser(user) ? cashEntries : [],
+      pendingCount,
+    });
   },
 
   async register({ ownerName, shopName, phone, gstin = '', password }) {
@@ -59,142 +90,103 @@ export const useAppStore = create((set, get) => ({
       gstin: gstin.trim().toUpperCase(),
       password,
     });
-    await sqliteDb.clearAllLocal();
     return data;
   },
 
-  async login({ phone, password }) {
+  /** Returns false when the person chose to keep another shop's unsynced data instead. */
+  async login({ phone, password, confirmDiscard }) {
     const { data } = await mobileApi.login({ phone: phone.trim(), password });
+    if (!(await sync.prepareDeviceForShop(data.shop?.businessId, confirmDiscard))) return false;
     await AsyncStorage.setItem(TOKEN_KEY, data.token);
     await AsyncStorage.setItem(SESSION_KEY, JSON.stringify(data.user));
-    await sqliteDb.clearAllLocal();
+    await sqliteDb.atomic(() => sqliteDb.saveShop({ ...DEFAULT_SHOP, ...data.shop }));
 
-    const cloudShop = { ...DEFAULT_SHOP, ...data.shop };
-    await sqliteDb.saveShop(cloudShop);
-
-    try {
-      await get().pullLatestFromCloud();
-    } catch {
-      // ignore offline hydrate error
-    }
-
+    // Load the shop's data, but let a slow connection finish it in the background
+    await Promise.race([
+      get().pullLatestFromCloud().catch(() => {}),
+      new Promise((resolve) => setTimeout(resolve, 10000)),
+    ]);
     await get().reloadFromSqlite();
-    set({ user: data.user, shop: cloudShop });
-    return data;
+    set({ user: data.user });
+    return true;
   },
 
   async logout() {
-    await AsyncStorage.removeItem(TOKEN_KEY);
-    await AsyncStorage.removeItem(SESSION_KEY);
+    await AsyncStorage.multiRemove([TOKEN_KEY, SESSION_KEY]);
     set({ user: null });
   },
 
+  /** Uploads pending work, then loads the latest data. Rejects when the server is unreachable. */
   async pullLatestFromCloud() {
-    const token = await AsyncStorage.getItem(TOKEN_KEY);
-    if (!token) return false;
+    try {
+      const pulled = await sync.pullFromCloud(get().reloadFromSqlite);
+      if (pulled && isOwnerUser(await sync.signedInUser())) await sync.loadCashEntries({ refresh: true });
+      return pulled;
+    } finally {
+      await get().reloadFromSqlite();
+      reportRefused();
+    }
+  },
 
-    const [shopRes, prodRes, billRes, custRes, cashRes] = await Promise.all([
-      mobileApi.getShopProfile(),
-      mobileApi.listProducts({ limit: 500 }),
-      mobileApi.listBills(),
-      mobileApi.listCustomers(),
-      mobileApi.listCashEntries().catch(() => null),
-    ]);
+  /** On start, on return to the app, and every minute while something is waiting. */
+  async refreshInBackground({ onlyIfPending = false } = {}) {
+    if (!(await AsyncStorage.getItem(TOKEN_KEY))) return;
+    if (onlyIfPending) {
+      if ((await sync.countPending()) === 0) return;
+      await sync.uploadPending().catch(() => {});
+      await get().reloadFromSqlite();
+      reportRefused();
+      return;
+    }
+    // Picks up a counter or permission the owner changed since this person signed in
+    const me = (await mobileApi.me().catch(() => null))?.data?.user;
+    if (me && get().user) {
+      const { _id, name, phone, role, assignedCounter, permissions, businessId } = me;
+      const user = { id: _id, name, phone, role, assignedCounter, permissions, businessId };
+      await AsyncStorage.setItem(SESSION_KEY, JSON.stringify(user));
+      set({ user });
+    }
+    await get().pullLatestFromCloud().catch(() => {});
+  },
 
-    if (shopRes.data?.shop) {
-      await sqliteDb.saveShop({ ...DEFAULT_SHOP, ...shopRes.data.shop });
-    }
-    for (const p of prodRes.data?.items || []) {
-      await sqliteDb.upsertProduct({ ...p, id: p.clientId || p._id });
-    }
-    for (const b of billRes.data?.bills || []) {
-      await sqliteDb.upsertBill({
-        ...b,
-        id: b._id,
-        createdAt: b.clientCreatedAt || b.createdAt,
-        syncStatus: 'synced',
-      });
-    }
-    for (const c of custRes.data?.customers || []) {
-      await sqliteDb.upsertCustomer({ ...c, id: c._id });
-    }
-    if (cashRes?.data?.entries) {
-      await AsyncStorage.setItem(CASH_KEY, JSON.stringify(cashRes.data.entries));
-      set({ cashEntries: cashRes.data.entries });
-    }
+  /** Shows a local change at once and uploads it; tells the user if the server refuses it. */
+  async finishChange() {
     await get().reloadFromSqlite();
-    return true;
+    const problem = await sync.uploadNow();
+    if (problem) await get().pullLatestFromCloud().catch(() => {});
+    else await get().reloadFromSqlite();
+    if (problem) Alert.alert('Not accepted by the server', problem);
+    return !problem;
   },
 
   async addCashEntry({ type, amount, note = '' }) {
     const num = Number(amount);
-    if (!num || num <= 0) return null;
-    const { shop, cashEntries } = get();
-    const payload = {
+    await sync.saveCashEntry({
       type,
-      category: type === 'opening' ? 'opening_float' : type === 'in' ? 'other_in' : 'expense',
       amount: num,
       note: String(note || '').trim(),
-      counterCode: shop?.counterPrefix || 'OWNER',
-    };
-    let created = {
-      _id: `cash-${Date.now()}`,
-      ...payload,
-      createdAt: new Date().toISOString(),
-    };
-    const token = await AsyncStorage.getItem(TOKEN_KEY);
-    if (token) {
-      try {
-        const { data } = await mobileApi.createCashEntry(payload);
-        if (data?.entry) created = data.entry;
-      } catch {
-        // save locally if offline
-      }
-    }
-    const next = [created, ...(cashEntries || [])];
-    await AsyncStorage.setItem(CASH_KEY, JSON.stringify(next));
-    set({ cashEntries: next });
-    return created;
+      counterCode: counterOf(get().user),
+    });
+    await get().finishChange();
+    await sync.loadCashEntries({ refresh: true });
+    await get().reloadFromSqlite();
   },
 
-  async deleteCashEntry(id) {
-    const { cashEntries } = get();
-    const token = await AsyncStorage.getItem(TOKEN_KEY);
-    if (token && !String(id).startsWith('cash-')) {
-      await mobileApi.deleteCashEntry(id).catch(() => {});
-    }
-    const next = (cashEntries || []).filter((e) => e._id !== id);
-    await AsyncStorage.setItem(CASH_KEY, JSON.stringify(next));
-    set({ cashEntries: next });
+  async deleteCashEntry(entry) {
+    await sync.removeCashEntry(entry);
+    await get().finishChange();
+    await sync.loadCashEntries({ refresh: true });
+    await get().reloadFromSqlite();
   },
 
   async saveProduct(product) {
-    const saved = { ...product, clientId: product.id };
-    const token = await AsyncStorage.getItem(TOKEN_KEY);
-    if (token) {
-      try {
-        const { data } = await mobileApi.saveProduct(saved);
-        if (data?.product?._id) saved._id = data.product._id;
-      } catch {
-        // works offline in SQLite
-      }
-    }
-    await sqliteDb.upsertProduct(saved);
-    await get().reloadFromSqlite();
-    return saved;
+    await sync.saveLocalProduct(product);
+    get().finishChange();
   },
 
   async deleteProduct(product) {
-    const token = await AsyncStorage.getItem(TOKEN_KEY);
-    if (token && (product?._id || /^[0-9a-fA-F]{24}$/.test(String(product?.id || '')))) {
-      try {
-        await mobileApi.deleteProduct(product._id || product.id);
-      } catch {
-        // delete locally anyway
-      }
-    }
-    await sqliteDb.deleteProduct(product.id);
-    await get().reloadFromSqlite();
+    await sync.deleteLocalProduct(product);
+    get().finishChange();
   },
 
   async bulkSaveProducts(productsList = []) {
@@ -202,297 +194,90 @@ export const useAppStore = create((set, get) => ({
     const now = Date.now();
     const prepared = productsList.map((p, idx) => {
       const id = p.id || `prod-${now}-${idx}-${Math.random().toString(36).slice(2, 6)}`;
-      const sellingPrice = Number(p.sellingPrice || 0);
+      const amount = (value) => toNumber(value) || 0; // unreadable text must not be stored
+      const sellingPrice = amount(p.sellingPrice);
       const isLoose = Boolean(p.isLoose);
       return {
         id,
         clientId: id,
         name: String(p.name || '').trim(),
         nameHi: String(p.nameHi || '').trim(),
-        sku: String(p.sku || `SKU-${String(now + idx).slice(-5)}`).trim(),
+        sku: String(p.sku || `SKU-${String(now + idx).slice(-8)}`).trim(),
         barcode: String(p.barcode || '').trim(),
         category: p.category || (isLoose ? 'loose' : 'staples'),
-        purchasePrice:
-          p.purchasePrice !== undefined && p.purchasePrice !== ''
-            ? Number(p.purchasePrice)
-            : Math.round(sellingPrice * 0.85),
+        purchasePrice: amount(p.purchasePrice),
         sellingPrice,
-        mrp: p.mrp !== undefined && p.mrp !== '' ? Number(p.mrp) : sellingPrice,
-        gstPercent: Number(p.gstPercent || 0),
+        mrp: amount(p.mrp) || sellingPrice,
+        gstPercent: amount(p.gstPercent),
         hsnCode: String(p.hsnCode || '').trim(),
-        stock: Number(p.stock || 0),
-        lowStockThreshold: Number(p.lowStockThreshold || 10),
+        stock: amount(p.stock),
+        lowStockThreshold: p.lowStockThreshold === undefined || p.lowStockThreshold === '' ? 10 : amount(p.lowStockThreshold),
         unit: p.unit || (isLoose ? 'kg' : 'packet'),
         isLoose,
         emoji: p.emoji || (isLoose ? '⚖️' : '📦'),
       };
     });
 
-    let syncedToCloud = false;
-    const token = await AsyncStorage.getItem(TOKEN_KEY);
-    if (token) {
-      try {
-        const { data } = await mobileApi.bulkImportProducts(prepared);
-        const inserted = data?.products || [];
-        const byClientId = new Map(inserted.map((doc) => [doc.clientId, doc._id]));
-        for (let i = 0; i < prepared.length; i += 1) {
-          const matchedId = byClientId.get(prepared[i].clientId) || inserted[i]?._id;
-          if (matchedId) prepared[i]._id = matchedId;
-        }
-        syncedToCloud = true;
-      } catch {
-        // Save locally offline; user can pull/sync when back online
-      }
-    }
-
-    await sqliteDb.bulkUpsertProducts(prepared);
-    await get().reloadFromSqlite();
-    return { savedCount: prepared.length, syncedToCloud };
+    await sync.saveLocalProducts(prepared);
+    await get().finishChange();
+    return { savedCount: prepared.length, syncedToCloud: (await sync.countPending()) === 0 };
   },
 
   async findProductByBarcode(code) {
-    return sqliteDb.findByBarcode(code);
+    for (const variant of barcodeVariants(code)) {
+      const product = await sqliteDb.findByBarcode(variant);
+      if (product) return product;
+    }
+    return null;
   },
 
-  async createBill({ items, customer, payment, subtotal, gstTotal, grandTotal }) {
-    const { shop, products, customers } = get();
-    const seq = Number(shop?.invoiceSeq || 1);
-    const prefix = shop?.counterPrefix || 'C1';
-    const invoiceNumber = generateInvoiceNumber(prefix, seq);
-    const now = new Date().toISOString();
-
-    const bill = {
-      id: `bill-${Date.now()}`,
-      clientTxnId: `txn-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-      invoiceNumber,
-      counterCode: prefix,
-      createdAt: now,
-      customer,
-      items,
-      subtotal,
-      gstTotal,
-      grandTotal,
-      payment,
-      status: 'completed',
-      syncStatus: 'pending',
-      syncedAt: null,
-    };
-
-    // 1. Save locally to SQLite first (offline-safe)
-    await sqliteDb.upsertBill(bill);
-
-    // 2. Deduct stock in SQLite
-    for (const item of items) {
-      if (item.isManual) continue;
-      const prod = products.find((p) => p.id === item.productId);
-      if (prod) {
-        const deduct = item.isLoose ? (item.weightGrams || 0) / 1000 : item.qty || 0;
-        const nextStock = Math.max(0, Math.round((Number(prod.stock) - deduct) * 100) / 100);
-        await sqliteDb.updateProductStock(prod.id, nextStock);
-      }
-    }
-
-    // 3. Save/upsert customer in SQLite on every bill (and update Udhaar if credit bill)
-    const rawPhone = String(customer?.phone || '').replace(/\D/g, '');
-    if (rawPhone.length >= 10) {
-      const cleanPhone = rawPhone.slice(-10);
-      const isUdhaar = payment.mode === 'udhaar';
-      const existing = customers.find((c) => c.phone === cleanPhone);
-      const custId = existing?.id || `cust-${Date.now()}`;
-      const nextBal = isUdhaar
-        ? existing
-          ? Math.round((Number(existing.udhaarBalance || 0) + grandTotal) * 100) / 100
-          : grandTotal
-        : Number(existing?.udhaarBalance || 0);
-
-      await sqliteDb.upsertCustomer({
-        id: custId,
-        _id: existing?._id,
-        name: customer.name?.trim() || existing?.name || 'Customer',
-        phone: cleanPhone,
-        udhaarBalance: nextBal,
-        createdAt: existing?.createdAt || now,
-      });
-
-      if (isUdhaar) {
-        await sqliteDb.insertUdhaarTxn({
-          id: `udh-${Date.now()}`,
-          customerId: custId,
-          type: 'credit',
-          amount: grandTotal,
-          mode: 'udhaar',
-          note: `Bill ${invoiceNumber}`,
-          createdAt: now,
-        });
-      }
-    }
-
-    await sqliteDb.saveShop({ ...shop, invoiceSeq: seq + 1 });
-
-    // 4. Push to MongoDB and mark synced ONLY if backend confirms
-    const token = await AsyncStorage.getItem(TOKEN_KEY);
-    if (token) {
-      try {
-        await mobileApi.syncBills([bill]);
-        const syncedAt = new Date().toISOString();
-        await sqliteDb.markBillsSynced([bill.clientTxnId], syncedAt);
-        bill.syncStatus = 'synced';
-        bill.syncedAt = syncedAt;
-      } catch {
-        // Remains 'pending' in SQLite
-      }
-    }
-
-    await get().reloadFromSqlite();
+  /** Resolves as soon as the bill is safely on the phone; the upload runs behind the receipt. */
+  async createBill(details) {
+    const bill = await sync.saveNewBill({ ...details, counterCode: counterOf(get().user) });
+    get().finishChange();
     return bill;
   },
 
-  async collectUdhaar({ customer, receivedAmount, mode, overpayAction }) {
-    const due = Number(customer.udhaarBalance || 0);
-    const received = Number(receivedAmount) || 0;
-    const extra = Math.max(0, Math.round((received - due) * 100) / 100);
-    const isOverpay = extra > 0;
-    const now = new Date().toISOString();
-
-    let recordedAmt = received;
-    let nextBal = Math.round((due - received) * 100) / 100;
-    let note = `Udhaar received (${mode.toUpperCase()})`;
-
-    if (isOverpay && overpayAction === 'return_change') {
-      recordedAmt = due;
-      nextBal = 0;
-      note = `Received ₹${received}, Settled ₹${due}, Returned ₹${extra} change`;
-    } else if (isOverpay && overpayAction === 'keep_advance') {
-      recordedAmt = received;
-      nextBal = -extra;
-      note = `Received ₹${received} (Settled ₹${due} + ₹${extra} Advance)`;
-    }
-
-    await sqliteDb.upsertCustomer({ ...customer, udhaarBalance: nextBal });
-    await sqliteDb.insertUdhaarTxn({
-      id: `udh-${Date.now()}`,
-      customerId: customer.id,
-      type: 'payment',
-      amount: recordedAmt,
-      mode,
-      note,
-      createdAt: now,
-    });
-
-    const token = await AsyncStorage.getItem(TOKEN_KEY);
-    if (token && (customer._id || /^[0-9a-fA-F]{24}$/.test(customer.id))) {
-      try {
-        await mobileApi.collectUdhaar(customer._id || customer.id, {
-          receivedAmount: received,
-          mode,
-          overpayAction,
-          note,
-        });
-      } catch {
-        // offline fallback
-      }
-    }
-
-    await get().reloadFromSqlite();
-    return { recordedAmt, extra, isOverpay };
+  async returnBill(bill, reason = 'Customer return') {
+    const updated = await sync.saveBillReturn(bill.clientTxnId, reason);
+    get().finishChange();
+    return updated;
   },
 
-  async addCustomer({ name, phone, openingBalance = 0 }) {
-    const cleanPhone = phone.replace(/\D/g, '').slice(-10);
-    const now = new Date().toISOString();
-    let cust = {
-      id: `cust-${Date.now()}`,
-      name: name.trim(),
-      phone: cleanPhone,
-      udhaarBalance: Number(openingBalance) || 0,
-      createdAt: now,
-    };
+  async collectUdhaar({ customer, receivedAmount, mode, overpayAction }) {
+    const result = await sync.saveUdhaarPayment({
+      customer,
+      received: Math.round(Number(receivedAmount) * 100) / 100,
+      mode,
+      overpayAction,
+      counterCode: counterOf(get().user),
+    });
+    get().finishChange();
+    return result;
+  },
 
-    const token = await AsyncStorage.getItem(TOKEN_KEY);
-    if (token) {
-      try {
-        const { data } = await mobileApi.createCustomer(cust);
-        if (data?.customer?._id) {
-          cust = { ...data.customer, id: data.customer._id };
-        }
-      } catch {
-        // offline fallback
-      }
-    }
-
-    await sqliteDb.upsertCustomer(cust);
-    await get().reloadFromSqlite();
+  async addCustomer({ name, phone }) {
+    const cust = await sync.saveNewCustomer({ name: name.trim(), phone: cleanPhone(phone) });
+    get().finishChange();
     return cust;
   },
 
-  async syncPendingBills() {
-    const token = await AsyncStorage.getItem(TOKEN_KEY);
-    if (!token) return 0;
-
-    const pending = await sqliteDb.getPendingBills();
-    if (pending.length > 0) {
-      const { data } = await mobileApi.syncBills(pending);
-      await sqliteDb.markBillsSynced(data.syncedIds || [], new Date().toISOString());
-    }
-    await get().pullLatestFromCloud();
-    return pending.length;
+  async adjustStock(details) {
+    await sync.saveStockChange(details);
+    return get().finishChange();
   },
 
-  async returnBill(bill, reason = 'Customer return') {
-    if (!bill || bill.status === 'returned' || bill.status === 'cancelled') return null;
-    const { products, customers } = get();
-    const now = new Date().toISOString();
-    const updatedBill = {
-      ...bill,
-      status: 'returned',
-      returnReason: reason,
-      returnedAt: now,
-    };
-    await sqliteDb.upsertBill(updatedBill);
+  async addSupplier(supplier) {
+    await sync.saveSupplier(supplier);
+    return get().finishChange();
+  },
 
-    // Restore stock locally in SQLite
-    for (const item of bill.items || []) {
-      if (item.isManual || !item.productId) continue;
-      const prod = products.find((p) => p.id === item.productId || p._id === item.productId);
-      if (prod) {
-        const restore = item.isLoose ? (item.weightGrams || 0) / 1000 : item.qty || 0;
-        const nextStock = Math.round((Number(prod.stock || 0) + restore) * 100) / 100;
-        await sqliteDb.updateProductStock(prod.id, nextStock);
-      }
-    }
-
-    // Reverse Udhaar locally if credit bill
-    if (bill.payment?.mode === 'udhaar' && bill.customer?.phone) {
-      const cleanPhone = bill.customer.phone.replace(/\D/g, '').slice(-10);
-      const cust = customers.find((c) => c.phone === cleanPhone);
-      if (cust) {
-        const nextBal = Math.round((Number(cust.udhaarBalance || 0) - Number(bill.grandTotal || 0)) * 100) / 100;
-        await sqliteDb.upsertCustomer({ ...cust, udhaarBalance: nextBal });
-        await sqliteDb.insertUdhaarTxn({
-          id: `udh-ret-${Date.now()}`,
-          customerId: cust.id,
-          type: 'payment',
-          amount: bill.grandTotal,
-          mode: 'return_reversal',
-          note: `Bill ${bill.invoiceNumber} returned`,
-          createdAt: now,
-        });
-      }
-    }
-
-    const token = await AsyncStorage.getItem(TOKEN_KEY);
-    if (token) {
-      try {
-        await mobileApi.returnBill(bill._id || bill.clientTxnId || bill.id, {
-          status: 'returned',
-          reason,
-        });
-      } catch {
-        // offline fallback
-      }
-    }
-
-    await get().reloadFromSqlite();
-    return updatedBill;
+  /** For the Sync button. Rejects when the server cannot be reached. */
+  async syncPendingBills() {
+    const before = await sync.countPending();
+    const { failed } = await sync.uploadPending();
+    sync.takeRefused(); // the caller shows these
+    await get().pullLatestFromCloud();
+    return { sent: Math.max(0, before - (await sync.countPending())), problem: failed[0]?.message };
   },
 }));

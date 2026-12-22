@@ -127,7 +127,7 @@ export default function ScannerModal({ onClose, onDetected }) {
 
         {/* Instant Demo Scans */}
         <div className="mt-4">
-          <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 mb-2">
+          <p className="text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2">
             Quick Test Barcodes
           </p>
           <div className="flex flex-wrap gap-1.5">

@@ -227,6 +227,8 @@ export function computeCartTotals(posState, gstMode = 'inclusive') {
       ? (afterItemDiscount * Math.min(100, posState.billDiscountValue)) / 100
       : Math.min(afterItemDiscount, posState.billDiscountValue);
 
+  // GST is due on what the customer actually pays, so a bill discount lowers it in proportion
+  if (afterItemDiscount > 0) gstTotal *= 1 - billDiscountAmount / afterItemDiscount;
   const taxAddition = isExclusive ? gstTotal : 0;
   const grandTotal = Math.max(
     0,

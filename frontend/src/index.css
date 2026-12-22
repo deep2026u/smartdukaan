@@ -32,6 +32,19 @@
 }
 
 @media print {
+  @page {
+    margin: 0;
+  }
+  /* The receipt sits inside a fixed, scrolling dialog; undo that or long bills are cut off */
+  :has(#printable-invoice) {
+    position: static !important;
+    display: block !important;
+    height: auto !important;
+    max-height: none !important;
+    overflow: visible !important;
+    transform: none !important;
+    backdrop-filter: none !important;
+  }
   body * {
     visibility: hidden !important;
   }
@@ -44,6 +57,10 @@
     left: 0;
     top: 0;
     width: 100%;
+    height: auto !important;
+    max-height: none !important;
+    overflow: visible !important;
+    border: 0 !important;
     background: #ffffff !important;
     color: #000000 !important;
     box-shadow: none !important;

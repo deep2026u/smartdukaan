@@ -1,8 +1,10 @@
 import { motion, AnimatePresence } from 'framer-motion';
 import { Clock, Trash2, Play, X } from 'lucide-react';
 import { formatDateTime, formatINR } from '../../utils/formatters';
+import { tr, useLang } from '../../utils/i18n';
 
 export default function HeldBillsModal({ isOpen, onClose, heldBills, onResume, onDelete }) {
+  useLang();
   if (!isOpen) return null;
 
   return (
@@ -21,9 +23,9 @@ export default function HeldBillsModal({ isOpen, onClose, heldBills, onResume, o
               </div>
               <div>
                 <h3 className="text-base font-bold text-slate-900 dark:text-white">
-                  Held Bills ({heldBills.length})
+                  {tr('Held Bills ({0})', heldBills.length)}
                 </h3>
-                <p className="text-xs text-slate-500">Resume a paused customer cart</p>
+                <p className="text-xs text-slate-500">{tr('Continue a bill you paused')}</p>
               </div>
             </div>
             <button
@@ -38,7 +40,7 @@ export default function HeldBillsModal({ isOpen, onClose, heldBills, onResume, o
           <div className="flex-1 overflow-y-auto space-y-2.5">
             {heldBills.length === 0 ? (
               <div className="py-10 text-center text-sm text-slate-400">
-                No held bills right now.
+                {tr('No held bills right now.')}
               </div>
             ) : (
               heldBills.map((hb) => (
@@ -48,12 +50,12 @@ export default function HeldBillsModal({ isOpen, onClose, heldBills, onResume, o
                 >
                   <div className="min-w-0">
                     <p className="text-sm font-bold text-slate-900 dark:text-white truncate">
-                      {hb.label || 'Walk-in Customer'}
+                      {hb.label || tr('Walk-in customer')}
                     </p>
                     <p className="text-xs text-slate-500">
-                      {hb.items?.length || 0} items • {formatINR(hb.grandTotal)}
+                      {tr('{0} items • {1}', hb.items?.length || 0, formatINR(hb.grandTotal))}
                     </p>
-                    <p className="text-[11px] text-slate-400 mt-0.5">
+                    <p className="text-xs text-slate-400 mt-0.5">
                       {formatDateTime(hb.createdAt)}
                     </p>
                   </div>
@@ -62,7 +64,7 @@ export default function HeldBillsModal({ isOpen, onClose, heldBills, onResume, o
                       type="button"
                       onClick={() => onDelete(hb.id)}
                       className="rounded-xl p-2 text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40"
-                      title="Discard"
+                      title={tr('Delete')}
                     >
                       <Trash2 className="h-4 w-4" />
                     </button>
@@ -72,7 +74,7 @@ export default function HeldBillsModal({ isOpen, onClose, heldBills, onResume, o
                       className="flex items-center gap-1 rounded-xl bg-teal-600 px-3 py-2 text-xs font-bold text-white hover:bg-teal-700"
                     >
                       <Play className="h-3.5 w-3.5" />
-                      Resume
+                      {tr('Continue')}
                     </button>
                   </div>
                 </div>

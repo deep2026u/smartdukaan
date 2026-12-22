@@ -2,6 +2,8 @@ import { useMemo, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Zap, X, Scale, Package, Plus } from 'lucide-react';
 import { formatINR } from '../../utils/formatters';
+import { gstOptions } from '../../utils/gst';
+import { tr, useLang } from '../../utils/i18n';
 
 const QUICK_WEIGHTS = [
   { label: '100g', value: 100, unit: 'g' },
@@ -17,6 +19,7 @@ export default function ManualItemModal({
   products = [],
   onSelectCatalogProduct,
 }) {
+  useLang();
   const [name, setName] = useState('');
   const [itemType, setItemType] = useState('packed'); // 'packed' | 'loose'
   const [price, setPrice] = useState('');
@@ -114,10 +117,10 @@ export default function ManualItemModal({
               </div>
               <div>
                 <h3 className="text-base font-bold text-slate-900 dark:text-white">
-                  Quick Manual Item
+                  {tr('Quick Item')}
                 </h3>
                 <p className="text-xs text-slate-500">
-                  Add packed or loose (g / kg) item directly to bill
+                  {tr('Add something that is not in your product list')}
                 </p>
               </div>
             </div>
@@ -143,7 +146,7 @@ export default function ManualItemModal({
                 }`}
               >
                 <Package className="h-3.5 w-3.5" />
-                Packed / Qty
+                {tr('By piece')}
               </button>
               <button
                 type="button"
@@ -155,14 +158,14 @@ export default function ManualItemModal({
                 }`}
               >
                 <Scale className="h-3.5 w-3.5" />
-                Loose Weight (g / kg)
+                {tr('By weight')}
               </button>
             </div>
 
             {/* Item Name + Related Catalog Suggestions */}
             <div className="relative">
               <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                Item Name *
+                {tr('Item Name *')}
               </label>
               <input
                 type="text"
@@ -175,8 +178,8 @@ export default function ManualItemModal({
                 }}
                 placeholder={
                   itemType === 'loose'
-                    ? 'e.g. Toor Dal, Sugar, Basmati Rice'
-                    : 'e.g. Tata Tea Gold, Fresh Coriander'
+                    ? tr('e.g. Toor Dal, Sugar, Basmati Rice')
+                    : tr('e.g. Tata Tea Gold, Fresh Coriander')
                 }
                 className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm focus:border-teal-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800"
               />
@@ -184,8 +187,8 @@ export default function ManualItemModal({
               {/* Related Catalog Items */}
               {relatedProducts.length > 0 && (
                 <div className="mt-2 rounded-2xl border border-teal-200 bg-teal-50/50 p-2 space-y-1 dark:border-teal-900/60 dark:bg-teal-950/20">
-                  <p className="px-2 text-[10px] font-bold uppercase tracking-wider text-teal-700 dark:text-teal-300">
-                    Related in Catalog (Tap to fill or + Add)
+                  <p className="px-2 text-xs font-bold uppercase tracking-wider text-teal-700 dark:text-teal-300">
+                    {tr('Already in your products')}
                   </p>
                   {relatedProducts.map((p) => (
                     <div
@@ -200,9 +203,8 @@ export default function ManualItemModal({
                         <p className="text-xs font-bold text-slate-900 dark:text-white truncate">
                           {p.emoji || '📦'} {p.name}
                         </p>
-                        <p className="text-[11px] text-slate-500">
-                          {formatINR(p.sellingPrice)}
-                          {p.isLoose ? '/kg' : `/${p.unit}`} • Stock: {p.stock}
+                        <p className="text-xs text-slate-500">
+                          {tr('{0}{1} • Stock: {2}', formatINR(p.sellingPrice), p.isLoose ? '/kg' : `/${p.unit}`, p.stock)}
                         </p>
                       </button>
                       {onSelectCatalogProduct && (
@@ -213,10 +215,10 @@ export default function ManualItemModal({
                             onClose();
                             onSelectCatalogProduct(p);
                           }}
-                          className="flex items-center gap-1 rounded-lg bg-teal-600 px-2.5 py-1.5 text-[11px] font-bold text-white hover:bg-teal-700 shrink-0"
+                          className="flex items-center gap-1 rounded-lg bg-teal-600 px-2.5 py-1.5 text-xs font-bold text-white hover:bg-teal-700 shrink-0"
                         >
                           <Plus className="h-3 w-3" />
-                          Add
+                          {tr('Add')}
                         </button>
                       )}
                     </div>
@@ -229,7 +231,7 @@ export default function ManualItemModal({
               <div className="grid grid-cols-3 gap-2.5">
                 <div>
                   <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                    Price (₹) *
+                    {tr('Price (₹) *')}
                   </label>
                   <input
                     type="number"
@@ -244,7 +246,7 @@ export default function ManualItemModal({
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                    Qty
+                    {tr('Quantity')}
                   </label>
                   <input
                     type="number"
@@ -256,17 +258,18 @@ export default function ManualItemModal({
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                    GST %
+                    {tr('GST %')}
                   </label>
                   <select
                     value={gstPercent}
                     onChange={(e) => setGstPercent(Number(e.target.value))}
                     className="w-full rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-2.5 text-sm font-semibold focus:border-teal-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800"
                   >
-                    <option value={0}>0%</option>
-                    <option value={5}>5%</option>
-                    <option value={12}>12%</option>
-                    <option value={18}>18%</option>
+                    {gstOptions(gstPercent).map((rate) => (
+                      <option key={rate} value={rate}>
+                        {rate}%
+                      </option>
+                    ))}
                   </select>
                 </div>
               </div>
@@ -300,7 +303,7 @@ export default function ManualItemModal({
                 <div className="grid grid-cols-12 gap-2">
                   <div className="col-span-4">
                     <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                      Rate (₹/kg) *
+                      {tr('Price for 1 kg (₹) *')}
                     </label>
                     <input
                       type="number"
@@ -315,7 +318,7 @@ export default function ManualItemModal({
                   </div>
                   <div className="col-span-5">
                     <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                      Weight
+                      {tr('Weight')}
                     </label>
                     <div className="flex">
                       <input
@@ -341,23 +344,24 @@ export default function ManualItemModal({
                         className="rounded-r-xl border border-slate-200 bg-slate-100 px-2 py-2.5 text-xs font-bold text-slate-700 dark:border-slate-700 dark:bg-slate-700 dark:text-slate-200"
                       >
                         <option value="g">g</option>
-                        <option value="kg">kg</option>
+                        <option value="kg">{tr('kg')}</option>
                       </select>
                     </div>
                   </div>
                   <div className="col-span-3">
                     <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                      GST %
+                      {tr('GST %')}
                     </label>
                     <select
                       value={gstPercent}
                       onChange={(e) => setGstPercent(Number(e.target.value))}
                       className="w-full rounded-xl border border-slate-200 bg-slate-50 px-2 py-2.5 text-sm font-semibold focus:border-teal-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800"
                     >
-                      <option value={0}>0%</option>
-                      <option value={5}>5%</option>
-                      <option value={12}>12%</option>
-                      <option value={18}>18%</option>
+                      {gstOptions(gstPercent).map((rate) => (
+                        <option key={rate} value={rate}>
+                          {rate}%
+                        </option>
+                      ))}
                     </select>
                   </div>
                 </div>
@@ -368,9 +372,8 @@ export default function ManualItemModal({
             {Number(price) > 0 && (
               <div className="flex items-center justify-between rounded-2xl bg-teal-50 px-4 py-2.5 dark:bg-teal-950/40">
                 <span className="text-xs font-semibold text-teal-800 dark:text-teal-200">
-                  Item Total
-                  {itemType === 'loose' &&
-                    ` (${weightGrams >= 1000 ? `${(weightGrams / 1000).toFixed(2)} kg` : `${weightGrams} g`})`}
+                  {tr('Total{0}', itemType === 'loose' &&
+                    ` (${weightGrams >= 1000 ? `${(weightGrams / 1000).toFixed(2)} kg` : `${weightGrams} g`})`)}
                 </span>
                 <span className="text-base font-extrabold text-teal-700 dark:text-teal-300">
                   {formatINR(calculatedTotal)}
@@ -382,7 +385,7 @@ export default function ManualItemModal({
               type="submit"
               className="w-full rounded-2xl bg-teal-600 py-3.5 text-sm font-bold text-white shadow-md hover:bg-teal-700 transition mt-2"
             >
-              Add to Bill
+              {tr('Add to Bill')}
             </button>
           </form>
         </motion.div>

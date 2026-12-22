@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, useRef } from 'react';
 import { NavLink, Outlet, useLocation, useNavigate, useOutletContext } from 'react-router-dom';
 import { useDispatch, useSelector } from 'react-redux';
 import {
@@ -18,9 +18,10 @@ import {
   Sun,
   Moon,
   ChevronRight,
+  Search,
 } from 'lucide-react';
 import { toggleTheme } from '../store/uiSlice';
-import { ADMIN_TOKEN_KEY, superAdminAuth } from '../services/adminApi';
+import { ADMIN_TOKEN_KEY, superAdminAuth, superAdminApi } from '../services/adminApi';
 
 const NAV_GROUPS = [
   {
@@ -33,7 +34,7 @@ const NAV_GROUPS = [
     title: 'Tenants',
     items: [
       { to: '/super-admin/shops', label: 'All Shops', icon: Store },
-      { to: '/super-admin/users', label: 'Owners & Users', icon: Users },
+      { to: '/super-admin/users', label: 'Owners & Staffs', icon: Users },
     ],
   },
   {
@@ -69,6 +70,39 @@ export default function SuperAdminLayout() {
   const [collapsed, setCollapsed] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
 
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchResults, setSearchResults] = useState(null);
+  const [searchLoading, setSearchLoading] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
+
+  const searchDebounceRef = useRef(null);
+
+  async function handleSearch(q) {
+    setSearchQuery(q);
+    if (!q.trim()) {
+      setSearchResults(null);
+      setSearchOpen(false);
+      return;
+    }
+    setSearchLoading(true);
+    try {
+      const res = await superAdminApi.globalSearch(q, 10);
+      setSearchResults(res.data);
+      setSearchOpen(true);
+    } catch {
+      setSearchResults(null);
+      setSearchOpen(false);
+    } finally {
+      setSearchLoading(false);
+    }
+  }
+
+  function clearSearch() {
+    setSearchQuery('');
+    setSearchResults(null);
+    setSearchOpen(false);
+  }
+
   const allItems = NAV_GROUPS.flatMap((g) => g.items);
   const activeItem = allItems.find((i) => location.pathname.startsWith(i.to));
 
@@ -86,9 +120,8 @@ export default function SuperAdminLayout() {
     return (
       <div className="flex h-full flex-col bg-[#064E43] text-white select-none border-r border-white/10">
         <div
-          className={`flex h-16 items-center gap-3 px-4 border-b border-white/10 shrink-0 ${
-            isCollapsed ? 'justify-center px-2' : ''
-          }`}
+          className={`flex h-16 items-center gap-3 px-4 border-b border-white/10 shrink-0 ${isCollapsed ? 'justify-center px-2' : ''
+            }`}
         >
           <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#0D9F83] text-white shrink-0">
             <ShieldCheck className="h-5 w-5" />
@@ -120,12 +153,10 @@ export default function SuperAdminLayout() {
                     onClick={onNavigate}
                     title={isCollapsed ? item.label : undefined}
                     className={({ isActive }) =>
-                      `flex items-center gap-3 rounded-xl px-3 py-2.5 text-[13px] font-semibold transition ${
-                        isCollapsed ? 'justify-center px-2' : ''
-                      } ${
-                        isActive
-                          ? 'bg-[#0D9F83] text-white shadow-sm'
-                          : 'text-emerald-100/80 hover:bg-white/10 hover:text-white'
+                      `flex items-center gap-3 rounded-xl px-3 py-2.5 text-[13px] font-semibold transition ${isCollapsed ? 'justify-center px-2' : ''
+                      } ${isActive
+                        ? 'bg-[#0D9F83] text-white shadow-sm'
+                        : 'text-emerald-100/80 hover:bg-white/10 hover:text-white'
                       }`
                     }
                   >
@@ -144,9 +175,8 @@ export default function SuperAdminLayout() {
   return (
     <div className="flex min-h-screen bg-[#F7F9FA] text-[#172B3A] dark:bg-slate-950 dark:text-slate-100">
       <aside
-        className={`hidden md:block md:fixed md:inset-y-0 z-30 transition-all duration-200 ${
-          collapsed ? 'md:w-20' : 'md:w-64'
-        }`}
+        className={`hidden md:block md:fixed md:inset-y-0 z-30 transition-all duration-200 ${collapsed ? 'md:w-20' : 'md:w-64'
+          }`}
       >
         {renderSidebar(collapsed)}
       </aside>
@@ -171,9 +201,8 @@ export default function SuperAdminLayout() {
       )}
 
       <div
-        className={`flex-1 flex flex-col min-w-0 transition-all duration-200 ${
-          collapsed ? 'md:pl-20' : 'md:pl-64'
-        }`}
+        className={`flex-1 flex flex-col min-w-0 transition-all duration-200 ${collapsed ? 'md:pl-20' : 'md:pl-64'
+          }`}
       >
         <header className="sticky top-0 z-20 flex h-16 items-center justify-between bg-white border-b border-slate-200 px-3 sm:px-6 dark:bg-slate-900 dark:border-slate-800">
           <div className="flex items-center gap-3 min-w-0">
@@ -191,12 +220,42 @@ export default function SuperAdminLayout() {
             >
               <Menu className="h-5 w-5" />
             </button>
-            <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-400 truncate">
+          <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-400 truncate">
               <span className="hidden sm:inline">Super Admin</span>
               <ChevronRight className="hidden sm:inline h-3.5 w-3.5" />
               <span className="text-[#172B3A] dark:text-white font-bold">
                 {activeItem?.label || 'Panel'}
               </span>
+            </div>
+
+            {/* Global Search */}
+            <div className="hidden md:flex items-center gap-2 shrink-0">
+              <div className="relative">
+                <Search className="absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => {
+                    const q = e.target.value;
+                    setSearchQuery(q);
+                    if (searchDebounceRef.current) clearTimeout(searchDebounceRef.current);
+                    searchDebounceRef.current = setTimeout(() => handleSearch(q), 250);
+                  }}
+                  onFocus={() => setSearchOpen(!!searchQuery.trim())}
+                  placeholder="Search shops, owners, payments..."
+                  className="w-64 rounded-xl border border-slate-200 bg-white px-3 pl-10 py-2 text-xs focus:border-[#0D9F83] focus:outline-none focus:ring-1 focus:ring-[#0D9F83] dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+                />
+                {searchQuery.trim() && (
+                  <button
+                    type="button"
+                    onClick={clearSearch}
+                    className="absolute right-2 top-2.5 text-slate-400 hover:text-slate-600"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
+                {searchLoading && <span className="absolute right-8 top-3 text-[10px] text-slate-400 animate-pulse">Searching…</span>}
+              </div>
             </div>
           </div>
 
@@ -234,6 +293,147 @@ export default function SuperAdminLayout() {
           <Outlet context={{ admin }} />
         </main>
       </div>
+
+      {/* Global Search Results Panel */}
+      {searchOpen && searchResults && (
+        <div
+          className="fixed inset-0 z-50 flex items-start justify-center pt-16 p-4 sm:p-0"
+          onClick={() => setSearchOpen(false)}
+        >
+          <div
+            className="fixed inset-0 bg-slate-950/80 backdrop-blur-sm"
+            onClick={(e) => e.stopPropagation()}
+          />
+          <div
+            className="relative z-10 w-full max-w-3xl max-h-[85vh] overflow-y-auto rounded-3xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between px-6 py-4 border-b border-slate-100 dark:border-slate-800">
+              <h2 className="text-sm font-bold text-slate-900 dark:text-white">
+                Search results for "{searchQuery}"
+              </h2>
+              <button
+                type="button"
+                onClick={clearSearch}
+                className="rounded-xl p-1.5 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="p-6 space-y-6">
+              {searchLoading ? (
+                <div className="flex flex-col items-center justify-center py-12">
+                  <div className="h-8 w-8 rounded-full border-4 border-[#0D9F83] border-t-transparent rounded-full animate-spin" />
+                  <p className="mt-3 text-xs text-slate-500">Searching…</p>
+                </div>
+              ) : (
+                <>
+                  {(!searchResults.shops?.length &&
+                    !searchResults.users?.length &&
+                    !searchResults.payments?.length) && (
+                    <div className="flex flex-col items-center justify-center py-12 text-center">
+                      <div className="h-12 w-12 rounded-full bg-slate-100 flex items-center justify-center dark:bg-slate-800">
+                        <Search className="h-6 w-6 text-slate-400" />
+                      </div>
+                      <p className="mt-3 text-sm font-semibold text-slate-700 dark:text-slate-200">
+                        No results found
+                      </p>
+                      <p className="mt-1 text-xs text-slate-500">
+                        Try searching by shop name, owner, mobile, email, or transaction ID
+                      </p>
+                    </div>
+                  )}
+
+                  {searchResults.shops?.length && (
+                    <section>
+                      <h3 className="px-4 mb-2 text-xs font-bold uppercase tracking-wider text-slate-400">
+                        Shops
+                      </h3>
+                      <div className="space-y-2">
+                        {searchResults.shops.map((s) => (
+                          <a
+                            key={s.id}
+                            href={s.link}
+                            onClick={() => setSearchOpen(false)}
+                            className="flex items-center justify-between px-4 py-3 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 dark:border-slate-800 dark:hover:bg-slate-800"
+                          >
+                            <div>
+                              <p className="font-semibold text-slate-900 dark:text-white">{s.title}</p>
+                              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                                {s.subtitle}
+                              </p>
+                            </div>
+                            <div className="text-right hidden sm:block">
+                              <span className="text-xs font-bold text-[#0D9F83]">View Shop</span>
+                            </div>
+                          </a>
+                        ))}
+                      </div>
+                    </section>
+                  )}
+
+                  {searchResults.users?.length && (
+                    <section>
+                      <h3 className="px-4 mb-2 text-xs font-bold uppercase tracking-wider text-slate-400">
+                        Owners & Cashiers
+                      </h3>
+                      <div className="space-y-2">
+                        {searchResults.users.map((u) => (
+                          <a
+                            key={u.id}
+                            href={u.link}
+                            onClick={() => setSearchOpen(false)}
+                            className="flex items-center justify-between px-4 py-3 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 dark:border-slate-800 dark:hover:bg-slate-800"
+                          >
+                            <div>
+                              <p className="font-semibold text-slate-900 dark:text-white">{u.title}</p>
+                              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                                {u.subtitle}
+                              </p>
+                            </div>
+                            <div className="text-right hidden sm:block">
+                              <span className="text-xs font-bold text-[#0D9F83]">View User</span>
+                            </div>
+                          </a>
+                        ))}
+                      </div>
+                    </section>
+                  )}
+
+                  {searchResults.payments?.length && (
+                    <section>
+                      <h3 className="px-4 mb-2 text-xs font-bold uppercase tracking-wider text-slate-400">
+                        Payments
+                      </h3>
+                      <div className="space-y-2">
+                        {searchResults.payments.map((p) => (
+                          <a
+                            key={p.id}
+                            href={p.link}
+                            onClick={() => setSearchOpen(false)}
+                            className="flex items-center justify-between px-4 py-3 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 dark:border-slate-800 dark:hover:bg-slate-800"
+                          >
+                            <div>
+                              <p className="font-semibold text-slate-900 dark:text-white">{p.title}</p>
+                              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                                {p.subtitle}
+                              </p>
+                            </div>
+                            <div className="text-right hidden sm:block">
+                              <span className="text-xs font-bold text-[#0D9F83]">View Payment</span>
+                            </div>
+                          </a>
+                        ))}
+                      </div>
+                    </section>
+                  )}
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

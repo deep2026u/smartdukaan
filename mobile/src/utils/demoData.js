@@ -171,13 +171,13 @@ export const DEMO_PRODUCTS = [
   },
 ];
 
+// Blank on purpose: a made-up UPI ID or GSTIN here could end up on a real customer's bill
 export const DEFAULT_SHOP = {
-  id: 'shop-demo-1',
-  name: 'Shri Ganesh Kirana & Supermart',
-  address: 'Shop 12, Main Market, Sector 14, Gurugram',
-  phone: '9876543210',
-  gstin: '06AABCS1429B1Z5',
-  upiId: 'shriganesh@okicici',
+  businessId: '',
+  name: '',
+  address: '',
+  phone: '',
+  gstin: '',
+  upiId: '',
   counterPrefix: 'C1',
-  invoiceSeq: 4,
 };

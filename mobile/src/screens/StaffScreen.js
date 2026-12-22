@@ -3,18 +3,14 @@ import {
   View,
   Text,
   FlatList,
-  TextInput,
   TouchableOpacity,
-  Modal,
-  ScrollView,
   StyleSheet,
-  Alert,
-  Linking,
   ActivityIndicator,
 } from 'react-native';
+import Sheet from '../components/Sheet';
+import { Button, Chips, Field } from '../components/ui';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import {
-  Users,
   Plus,
   X,
   Edit3,
@@ -26,8 +22,28 @@ import {
 } from 'lucide-react-native';
 import { mobileApi } from '../services/api';
 import { useAppStore } from '../store/useAppStore';
+import { Alert, openLink } from '../utils/dialogs';
+import { useOneTap } from '../utils/useOneTap';
 
-const COUNTER_OPTIONS = ['C1', 'C2', 'C3', 'C4', 'C5'];
+/** What a cashier may do. Billing and Udhaar are on unless the owner turned them off. */
+function readPermissions(member) {
+  const p = member.permissions || {};
+  return {
+    canBill: p.canBill ?? true,
+    canManageProducts: Boolean(p.canManageProducts),
+    canViewReports: Boolean(p.canViewReports),
+    canManageUdhaar: p.canManageUdhaar ?? true,
+  };
+}
+
+const PERMISSIONS = [
+  { key: 'canBill', short: 'Billing', label: 'Make and return bills' },
+  { key: 'canManageUdhaar', short: 'Udhaar', label: 'Collect Udhaar' },
+  { key: 'canManageProducts', short: 'Products', label: 'Change products and stock' },
+  { key: 'canViewReports', short: 'Reports', label: 'See sales reports' },
+];
+
+const COUNTERS = ['C1', 'C2', 'C3', 'C4', 'C5'].map((id) => ({ id, label: id }));
 
 const EMPTY_FORM = {
   name: '',
@@ -60,7 +76,7 @@ export default function StaffScreen() {
       const { data } = await mobileApi.listStaff();
       setStaff(data?.staff || []);
     } catch (err) {
-      Alert.alert('Staff Load Failed', err.response?.data?.message || 'Connect online to manage cashiers.');
+      Alert.alert('Could Not Load Staff', err.response?.data?.message || 'This page needs internet.');
     } finally {
       setLoading(false);
     }
@@ -83,47 +99,40 @@ export default function StaffScreen() {
       phone: member.phone || '',
       password: '',
       assignedCounter: member.assignedCounter || 'C1',
-      permissions: {
-        canBill: member.permissions?.canBill ?? true,
-        canManageProducts: Boolean(member.permissions?.canManageProducts),
-        canViewReports: Boolean(member.permissions?.canViewReports),
-        canManageUdhaar: member.permissions?.canManageUdhaar ?? true,
-      },
+      permissions: readPermissions(member),
     });
     setModalOpen(true);
   }
 
-  async function handleSave() {
+  const handleSave = useOneTap(async () => {
     const cleanPhone = String(form.phone || '').replace(/\D/g, '').slice(-10);
     if (!form.name.trim()) {
       Alert.alert('Required', 'Enter cashier full name.');
       return;
     }
 
+    if (cleanPhone.length < 10) {
+      Alert.alert('Check Mobile Number', 'Enter a 10-digit mobile number.');
+      return;
+    }
+    if (form.password.length < 4 && !(editing && form.password === '')) {
+      Alert.alert('Password Too Short', 'The password or PIN needs at least 4 characters.');
+      return;
+    }
     setSaving(true);
     try {
       if (editing) {
-        if (editing.role !== 'owner' && cleanPhone.length < 10) {
-          Alert.alert('Required', 'Enter a valid 10-digit login mobile number.');
-          setSaving(false);
-          return;
-        }
         await mobileApi.updateStaff(editing._id, {
           name: form.name.trim(),
-          ...(editing.role !== 'owner' ? { phone: cleanPhone } : {}),
+          phone: cleanPhone,
           assignedCounter: form.assignedCounter,
           permissions: form.permissions,
-          ...(form.password.length >= 4 ? { password: form.password } : {}),
+          ...(form.password ? { password: form.password } : {}),
         });
         setModalOpen(false);
         await loadStaff();
         Alert.alert('Updated', `${form.name.trim()} updated.`);
       } else {
-        if (cleanPhone.length < 10 || form.password.length < 4) {
-          Alert.alert('Validation', 'Enter 10-digit mobile number and 4+ char PIN/password.');
-          setSaving(false);
-          return;
-        }
         await mobileApi.createStaff({
           name: form.name.trim(),
           phone: cleanPhone,
@@ -142,11 +151,11 @@ export default function StaffScreen() {
         await loadStaff();
       }
     } catch (err) {
-      Alert.alert('Error', err.response?.data?.message || 'Could not save cashier.');
+      Alert.alert('Error', err.response?.data?.message || 'Could not save. This page needs internet.');
     } finally {
       setSaving(false);
     }
-  }
+  });
 
   async function handleToggleActive(member) {
     if (String(member._id) === String(currentUser?.id)) return;
@@ -159,13 +168,8 @@ export default function StaffScreen() {
   }
 
   async function handleTogglePerm(member, key) {
-    const nextPerms = {
-      canBill: member.permissions?.canBill ?? true,
-      canManageProducts: Boolean(member.permissions?.canManageProducts),
-      canViewReports: Boolean(member.permissions?.canViewReports),
-      canManageUdhaar: member.permissions?.canManageUdhaar ?? true,
-      [key]: !member.permissions?.[key],
-    };
+    const now = readPermissions(member);
+    const nextPerms = { ...now, [key]: !now[key] };
     try {
       await mobileApi.updateStaff(member._id, { permissions: nextPerms });
       await loadStaff();
@@ -175,7 +179,7 @@ export default function StaffScreen() {
   }
 
   function handleDelete(member) {
-    Alert.alert('Remove Cashier', `Delete ${member.name} (${member.phone})?`, [
+    Alert.alert('Remove Cashier?', `${member.name} (${member.phone}) will not be able to sign in. Their old bills stay.`, [
       { text: 'Cancel', style: 'cancel' },
       {
         text: 'Delete',
@@ -199,17 +203,17 @@ export default function StaffScreen() {
       `Counter: ${creds.counter}`,
       `Mobile: *${creds.phone}*`,
       `Password: *${creds.password}*`,
-      `Open SmartDukaan App/Web -> Login directly with these details (no registration needed).`,
+      'Open the SmartDukaan app and sign in with these details.',
     ].join('\n');
-    Linking.openURL(`https://wa.me/91${creds.phone}?text=${encodeURIComponent(msg)}`);
+    openLink(`https://wa.me/91${creds.phone}?text=${encodeURIComponent(msg)}`);
   }
 
   return (
-    <SafeAreaView style={styles.safe}>
+    <SafeAreaView style={styles.safe} edges={['top']}>
       <View style={styles.header}>
         <View style={{ flex: 1 }}>
           <Text style={styles.title}>Cashiers &amp; Staff</Text>
-          <Text style={styles.sub}>Create logins bound only to {shop?.name || 'your shop'}</Text>
+          <Text style={styles.sub}>People who can sign in to {shop?.name || 'your shop'}</Text>
         </View>
         <TouchableOpacity onPress={loadStaff} style={styles.iconBtn}>
           <RefreshCw color="#0f172a" size={16} />
@@ -288,13 +292,8 @@ export default function StaffScreen() {
 
                 {isCashier && (
                   <View style={styles.permWrap}>
-                    {[
-                      { key: 'canBill', label: 'POS Billing' },
-                      { key: 'canManageProducts', label: 'Stock/Products' },
-                      { key: 'canManageUdhaar', label: 'Udhaar' },
-                      { key: 'canViewReports', label: 'Dashboard' },
-                    ].map((p) => {
-                      const on = Boolean(item.permissions?.[p.key]);
+                    {PERMISSIONS.map((p) => {
+                      const on = readPermissions(item)[p.key];
                       return (
                         <TouchableOpacity
                           key={p.key}
@@ -302,7 +301,7 @@ export default function StaffScreen() {
                           style={[styles.permChip, on && styles.permChipOn]}
                         >
                           <Text style={[styles.permText, on && styles.permTextOn]}>
-                            {p.label}: {on ? 'ON' : 'OFF'}
+                            {p.short}: {on ? 'ON' : 'OFF'}
                           </Text>
                         </TouchableOpacity>
                       );
@@ -315,109 +314,65 @@ export default function StaffScreen() {
         />
       )}
 
-      <Modal visible={modalOpen} animationType="slide" transparent>
-        <View style={styles.modalBackdrop}>
-          <View style={styles.modalCard}>
-            <View style={styles.modalHeader}>
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                <Users color="#0d9488" size={18} />
-                <Text style={styles.modalTitle}>
-                  {editing ? `Edit ${editing.name}` : 'Add Cashier Login'}
-                </Text>
-              </View>
-              <TouchableOpacity onPress={() => setModalOpen(false)}>
-                <X color="#64748b" size={20} />
-              </TouchableOpacity>
-            </View>
-
-            <ScrollView contentContainerStyle={{ gap: 10 }}>
-              <TextInput
-                value={form.name}
-                onChangeText={(v) => setForm({ ...form, name: v })}
-                placeholder="Cashier Full Name *"
-                style={styles.input}
-              />
-              {(!editing || editing.role !== 'owner') && (
-                <TextInput
-                  value={form.phone}
-                  onChangeText={(v) => setForm({ ...form, phone: v })}
-                  keyboardType="phone-pad"
-                  maxLength={10}
-                  placeholder="10-digit Login Mobile Number *"
-                  style={styles.input}
-                />
-              )}
-              <TextInput
-                value={form.password}
-                onChangeText={(v) => setForm({ ...form, password: v })}
-                secureTextEntry
-                placeholder={editing ? 'New PIN/Password (optional)' : 'Login PIN / Password (min 4 chars) *'}
-                style={styles.input}
-              />
-
-              <Text style={styles.label}>Assign Billing Counter</Text>
-              <View style={{ flexDirection: 'row', gap: 8 }}>
-                {COUNTER_OPTIONS.map((c) => (
-                  <TouchableOpacity
-                    key={c}
-                    onPress={() => setForm({ ...form, assignedCounter: c })}
-                    style={[styles.counterPill, form.assignedCounter === c && styles.counterPillActive]}
-                  >
-                    <Text
-                      style={{
-                        fontSize: 12,
-                        fontWeight: '800',
-                        color: form.assignedCounter === c ? '#fff' : '#334155',
-                      }}
-                    >
-                      {c}
-                    </Text>
-                  </TouchableOpacity>
-                ))}
-              </View>
-
-              <Text style={styles.label}>Permissions</Text>
-              <View style={{ gap: 6 }}>
-                {[
-                  { key: 'canBill', label: 'POS Billing & Receipts' },
-                  { key: 'canManageUdhaar', label: 'Udhaar Khata Collection' },
-                  { key: 'canManageProducts', label: 'Add / Edit Products & Stock' },
-                  { key: 'canViewReports', label: 'View Sales Dashboard' },
-                ].map((p) => {
-                  const on = Boolean(form.permissions[p.key]);
-                  return (
-                    <TouchableOpacity
-                      key={p.key}
-                      onPress={() =>
-                        setForm({
-                          ...form,
-                          permissions: { ...form.permissions, [p.key]: !on },
-                        })
-                      }
-                      style={[styles.checkRow, on && { borderColor: '#0d9488', backgroundColor: '#f0fdfa' }]}
-                    >
-                      <Text style={{ fontSize: 12, fontWeight: '700', color: '#0f172a' }}>{p.label}</Text>
-                      <Text style={{ fontSize: 11, fontWeight: '800', color: on ? '#0d9488' : '#94a3b8' }}>
-                        {on ? 'ON' : 'OFF'}
-                      </Text>
-                    </TouchableOpacity>
-                  );
-                })}
-              </View>
-
+      <Sheet
+        visible={modalOpen}
+        title={editing ? `Edit ${editing.name}` : 'Add Cashier Login'}
+        onClose={() => setModalOpen(false)}
+        footer={
+          <Button
+            title={saving ? 'Saving...' : editing ? 'Save Changes' : 'Create Cashier Login'}
+            disabled={saving}
+            onPress={handleSave}
+          />
+        }
+      >
+        <Field
+          label="Name *"
+          value={form.name}
+          onChangeText={(name) => setForm((f) => ({ ...f, name }))}
+          placeholder="Cashier Full Name *"
+        />
+        <Field
+          label="Mobile number for signing in *"
+          value={form.phone}
+          onChangeText={(phone) => setForm((f) => ({ ...f, phone }))}
+          keyboardType="phone-pad"
+          maxLength={10}
+          placeholder="10-digit Login Mobile Number *"
+        />
+        <Field
+          label={editing ? 'New password or PIN' : 'Password or PIN *'}
+          value={form.password}
+          onChangeText={(password) => setForm((f) => ({ ...f, password }))}
+          autoCapitalize="none"
+          autoCorrect={false}
+          placeholder={editing ? 'Leave empty to keep the old one' : 'At least 4 characters'}
+        />
+        <Field label="Billing counter">
+          <Chips
+            options={COUNTERS}
+            value={form.assignedCounter}
+            onChange={(assignedCounter) => setForm((f) => ({ ...f, assignedCounter }))}
+          />
+        </Field>
+        <Field label="What they can do (tap to change)">
+          {PERMISSIONS.map((p) => {
+            const on = Boolean(form.permissions[p.key]);
+            return (
               <TouchableOpacity
-                onPress={handleSave}
-                disabled={saving}
-                style={[styles.saveBtn, saving && { opacity: 0.6 }]}
+                key={p.key}
+                onPress={() => setForm((f) => ({ ...f, permissions: { ...f.permissions, [p.key]: !on } }))}
+                style={[styles.checkRow, on && { borderColor: '#0d9488', backgroundColor: '#f0fdfa' }]}
               >
-                <Text style={styles.saveBtnText}>
-                  {saving ? 'Saving...' : editing ? 'Save Changes' : 'Create Cashier Login'}
+                <Text style={{ fontSize: 14, fontWeight: '700', color: '#0f172a' }}>{p.label}</Text>
+                <Text style={{ fontSize: 13, fontWeight: '800', color: on ? '#0f766e' : '#64748b' }}>
+                  {on ? 'ON' : 'OFF'}
                 </Text>
               </TouchableOpacity>
-            </ScrollView>
-          </View>
-        </View>
-      </Modal>
+            );
+          })}
+        </Field>
+      </Sheet>
     </SafeAreaView>
   );
 }
@@ -440,21 +395,11 @@ const styles = StyleSheet.create({
   rolePill: { fontSize: 10, fontWeight: '800', color: '#0f766e', backgroundColor: '#ccfbf1', paddingHorizontal: 7, paddingVertical: 2, borderRadius: 6 },
   disabledPill: { fontSize: 10, fontWeight: '800', color: '#b91c1c', backgroundColor: '#fee2e2', paddingHorizontal: 7, paddingVertical: 2, borderRadius: 6 },
   phone: { fontSize: 12, color: '#64748b', marginTop: 3 },
-  smallBtn: { padding: 8, borderRadius: 10, backgroundColor: '#f1f5f9' },
+  smallBtn: { padding: 11, borderRadius: 10, backgroundColor: '#f1f5f9' },
   permWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, paddingTop: 8, borderTopWidth: 1, borderTopColor: '#f1f5f9' },
-  permChip: { paddingHorizontal: 8, paddingVertical: 5, borderRadius: 8, borderWidth: 1, borderColor: '#e2e8f0', backgroundColor: '#f8fafc' },
+  permChip: { paddingHorizontal: 10, paddingVertical: 8, borderRadius: 8, borderWidth: 1, borderColor: '#e2e8f0', backgroundColor: '#f8fafc' },
   permChipOn: { borderColor: '#6ee7b7', backgroundColor: '#ecfdf5' },
-  permText: { fontSize: 10, fontWeight: '700', color: '#64748b' },
+  permText: { fontSize: 11, fontWeight: '700', color: '#64748b' },
   permTextOn: { color: '#047857' },
-  modalBackdrop: { flex: 1, backgroundColor: 'rgba(15,23,42,0.55)', justifyContent: 'flex-end' },
-  modalCard: { backgroundColor: '#fff', borderTopLeftRadius: 24, borderTopRightRadius: 24, padding: 18, maxHeight: '88%' },
-  modalHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 },
-  modalTitle: { fontSize: 16, fontWeight: '800', color: '#0f172a' },
-  input: { backgroundColor: '#f8fafc', borderWidth: 1, borderColor: '#e2e8f0', borderRadius: 12, paddingHorizontal: 12, paddingVertical: 11, fontSize: 13, color: '#0f172a' },
-  label: { fontSize: 12, fontWeight: '700', color: '#475569', marginTop: 4 },
-  counterPill: { flex: 1, alignItems: 'center', paddingVertical: 9, borderRadius: 10, backgroundColor: '#f1f5f9' },
-  counterPillActive: { backgroundColor: '#0d9488' },
   checkRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', padding: 10, borderRadius: 10, borderWidth: 1, borderColor: '#e2e8f0', backgroundColor: '#f8fafc' },
-  saveBtn: { backgroundColor: '#0d9488', borderRadius: 14, paddingVertical: 13, alignItems: 'center', marginTop: 6 },
-  saveBtnText: { color: '#fff', fontSize: 14, fontWeight: '800' },
 });

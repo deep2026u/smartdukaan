@@ -1,6 +1,9 @@
 import axios from 'axios';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
+export const TOKEN_KEY = 'sd_mob_token';
+export const SESSION_KEY = 'sd_mob_session';
+
 const BASE_URL =
   process.env.EXPO_PUBLIC_API_URL || 'https://smartdukaan-backend.vercel.app/api';
 
@@ -10,14 +13,34 @@ export const api = axios.create({
 });
 
 api.interceptors.request.use(async (config) => {
-  const token = await AsyncStorage.getItem('sd_mob_token');
+  const token = await AsyncStorage.getItem(TOKEN_KEY);
   if (token) {
     config.headers.Authorization = `Bearer ${token}`;
   }
   return config;
 });
 
+let onSessionEnded = () => {};
+/** Registers what to do when the server no longer accepts this session. */
+export function setSessionEndedHandler(handler) {
+  onSessionEnded = handler;
+}
+
+api.interceptors.response.use(
+  (res) => res,
+  async (err) => {
+    const { status, data } = err.response || {};
+    const sentToken = String(err.config?.headers?.Authorization || '').slice(7);
+    const ended = status === 401 || (status === 403 && String(data?.code || '').startsWith('SHOP_'));
+    if (ended && sentToken && sentToken === (await AsyncStorage.getItem(TOKEN_KEY))) {
+      await onSessionEnded(data?.message || 'Your session has expired. Please sign in again.');
+    }
+    return Promise.reject(err);
+  }
+);
+
 export const mobileApi = {
+  me: () => api.get('/auth/me'),
   register: (payload) => api.post('/auth/register', payload),
   login: (payload) => api.post('/auth/login', payload),
   forgotPassword: (payload) => api.post('/auth/forgot-password', payload),
@@ -26,12 +49,13 @@ export const mobileApi = {
   listProducts: (params) => api.get('/products', { params }),
   saveProduct: (product) =>
     product._id ? api.put(`/products/${product._id}`, product) : api.post('/products', product),
-  deleteProduct: (id) => api.delete(`/products/${id}`),
+  deleteProduct: (id) => api.delete(`/products/${encodeURIComponent(id)}`),
   bulkImportProducts: (products) => api.post('/products/bulk-import', { products }),
-  listBills: () => api.get('/bills'),
+  listBills: (params) => api.get('/bills', { params }),
   syncBills: (bills) => api.post('/bills/sync', { bills }),
-  returnBill: (id, payload) => api.post(`/bills/${id}/return`, payload),
+  returnBill: (id, payload) => api.post(`/bills/${encodeURIComponent(id)}/return`, payload),
   listCustomers: () => api.get('/customers'),
+  listUdhaarTransactions: () => api.get('/customers/udhaar-transactions'),
   createCustomer: (payload) => api.post('/customers', payload),
   collectUdhaar: (id, payload) => api.post(`/customers/${id}/udhaar-payment`, payload),
   listSuppliers: () => api.get('/inventory/suppliers'),

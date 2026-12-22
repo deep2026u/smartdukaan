@@ -1,30 +1,30 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { NavLink, Outlet, useNavigate } from 'react-router-dom';
 import { useDispatch, useSelector } from 'react-redux';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
-  ShoppingCart,
-  Package,
-  Boxes,
-  ReceiptText,
-  Settings,
-  LayoutDashboard,
   BookOpen,
+  Boxes,
+  CircleHelp,
+  IndianRupee,
+  Languages,
+  LayoutDashboard,
+  LogOut,
+  Menu,
+  Moon,
+  Package,
+  ReceiptText,
+  RefreshCw,
+  Settings,
+  ShoppingCart,
+  Store,
+  Sun,
+  UserCog,
   Users,
+  Wallet,
   Wifi,
   WifiOff,
-  RefreshCw,
-  Sun,
-  Moon,
-  Languages,
-  LogOut,
-  Store,
-  Menu,
   X,
-  Bell,
-  Truck,
-  Wallet,
-  BarChart3,
 } from 'lucide-react';
 import {
   toggleTheme,
@@ -33,9 +33,10 @@ import {
   setPendingSyncCount,
   showToast,
 } from '../store/uiSlice';
-import { syncPendingBillsToServer, pullLatestFromCloud, db } from '../services/db';
+import { countPending, pullLatestFromCloud, syncPendingBillsToServer } from '../services/db';
 import { setShopProfile, logout } from '../store/authSlice';
-import { t } from '../utils/i18n';
+import { tr } from '../utils/i18n';
+import HelpModal from '../components/common/HelpModal';
 
 export default function AppLayout() {
   const dispatch = useDispatch();
@@ -45,91 +46,36 @@ export default function AppLayout() {
 
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
-  const [nowStr, setNowStr] = useState(() =>
-    new Date().toLocaleString('en-IN', {
-      weekday: 'long',
-      day: 'numeric',
-      month: 'short',
-      year: 'numeric',
-      hour: '2-digit',
-      minute: '2-digit',
-    })
-  );
-
-  useEffect(() => {
-    const timer = setInterval(() => {
-      setNowStr(
-        new Date().toLocaleString('en-IN', {
-          weekday: 'long',
-          day: 'numeric',
-          month: 'short',
-          year: 'numeric',
-          hour: '2-digit',
-          minute: '2-digit',
-        })
-      );
-    }, 30000);
-    return () => clearInterval(timer);
-  }, []);
-
+  const [helpOpen, setHelpOpen] = useState(false);
   const isOwner = (user?.role || 'owner') === 'owner';
   const perms = user?.permissions || {};
 
+  const can = (key) => isOwner || Boolean(perms[key]);
+  const link = {
+    home: { to: '/dashboard', label: tr('Dashboard'), icon: LayoutDashboard, show: can('canViewReports') },
+    bill: { to: '/pos', label: tr('New Bill'), icon: ShoppingCart, show: true },
+    bills: { to: '/bills', label: tr('Bills'), icon: ReceiptText, badge: pendingSyncCount, show: true },
+    udhaar: { to: '/customers', label: tr('Udhaar'), icon: BookOpen, show: can('canManageUdhaar') },
+    customers: { to: '/all-customers', label: tr('Customers'), icon: Users, show: can('canManageUdhaar') },
+    products: { to: '/products', label: tr('Products'), icon: Package, show: can('canManageProducts') },
+    stock: { to: '/inventory', label: tr('Stock'), icon: Boxes, show: can('canManageProducts') },
+    expenses: { to: '/expenses', label: tr('Cash & Expenses'), icon: Wallet, show: isOwner },
+    staff: { to: '/staff', label: tr('Staff'), icon: UserCog, show: isOwner },
+    salary: { to: '/salary', label: tr('Staff Salary'), icon: IndianRupee, show: isOwner },
+    settings: { to: '/settings', label: tr('Settings'), icon: Settings, show: isOwner },
+  };
   const navGroups = [
-    {
-      title: lang === 'hi' ? 'मुख्य मेनू' : 'Main Menu',
-      items: [
-        ...(isOwner || perms.canViewReports
-          ? [{ to: '/dashboard', label: lang === 'hi' ? 'डैशबोर्ड' : 'Dashboard', icon: LayoutDashboard }]
-          : []),
-        { to: '/pos', label: t(lang, 'pos'), icon: ShoppingCart },
-      ],
-    },
-    {
-      title: lang === 'hi' ? 'शॉप मैनेजमेंट' : 'Shop Management',
-      items: [
-        ...(isOwner || perms.canManageProducts
-          ? [
-              { to: '/products', label: t(lang, 'products'), icon: Package },
-              { to: '/inventory', label: lang === 'hi' ? 'स्टॉक व सप्लायर' : 'Stock & Suppliers', icon: Boxes },
-            ]
-          : []),
-        ...(isOwner || perms.canManageUdhaar
-          ? [
-              { to: '/all-customers', label: lang === 'hi' ? 'ग्राहक' : 'Customers', icon: Users },
-              { to: '/customers', label: lang === 'hi' ? 'उधार / खाता' : 'Udhaar / Khata', icon: BookOpen },
-            ]
-          : []),
-      ],
-    },
-    {
-      title: lang === 'hi' ? 'खाते व रिपोर्ट्स' : 'Accounts & Reports',
-      items: [
-        { to: '/bills', label: lang === 'hi' ? 'बिल व ट्रांजेक्शन' : 'Bills & Transactions', icon: ReceiptText, badge: pendingSyncCount },
-      ],
-    },
-    {
-      title: lang === 'hi' ? 'सेटिंग्स' : 'Settings',
-      items: [
-        ...(isOwner ? [{ to: '/staff', label: lang === 'hi' ? 'स्टाफ व अनुमतियां' : 'Staff & Permissions', icon: Users }] : []),
-        ...(isOwner ? [{ to: '/settings', label: lang === 'hi' ? 'शॉप सेटिंग्स' : 'Shop Settings', icon: Settings }] : []),
-      ],
-    },
-  ].filter((g) => g.items.length > 0);
-
-  const navItems = navGroups.flatMap((g) => g.items);
+    { title: tr('Every day'), items: [link.home, link.bill, link.bills, link.udhaar] },
+    { title: tr('Shop'), items: [link.products, link.stock, link.customers, link.expenses] },
+    { title: tr('Manage'), items: [link.staff, link.salary, link.settings] },
+  ]
+    .map((g) => ({ ...g, items: g.items.filter((i) => i.show) }))
+    .filter((g) => g.items.length > 0);
+  const bottomItems = [link.home, link.bill, link.udhaar, link.bills].filter((i) => i.show);
 
   async function handleManualSync() {
     if (!isOnline) {
-      dispatch(
-        showToast({
-          message:
-            lang === 'hi'
-              ? 'इंटरनेट उपलब्ध नहीं है'
-              : 'You are offline. Bills will sync automatically when online.',
-          type: 'info',
-        })
-      );
+      dispatch(showToast({ message: tr('No internet. Your bills are safe and will be sent when it is back.'), type: 'info' }));
       return;
     }
     dispatch(setIsSyncing(true));
@@ -137,24 +83,37 @@ export default function AppLayout() {
       const res = await syncPendingBillsToServer();
       const pullRes = await pullLatestFromCloud();
       if (pullRes?.shop) {
-        dispatch(setShopProfile({ ...shop, ...pullRes.shop, id: 'shop-demo-1' }));
+        dispatch(setShopProfile(pullRes.shop));
       }
-      const remaining = await db.bills.where('syncStatus').equals('pending').count();
-      dispatch(setPendingSyncCount(remaining));
+      if (res.failed.length > 0) {
+        dispatch(
+          showToast({
+            message: tr('{0} not uploaded: {1}', res.failed.length, res.failed[0].message || tr('please check Bills')),
+            type: 'error',
+          })
+        );
+        return;
+      }
       dispatch(
         showToast({
           message:
             res.syncedCount > 0
-              ? `Synced ${res.syncedCount} bill(s) & refreshed cloud data`
+              ? tr('{0} bill(s) uploaded', res.syncedCount)
               : pullRes?.pulled
-                ? 'Cloud data refreshed (2-way sync complete)'
-                : lang === 'hi'
-                  ? 'सभी बिल पहले से सिंक हैं'
-                  : 'All bills are already synced',
+                ? tr('Everything is up to date')
+                : tr('All bills are already uploaded'),
           type: 'success',
         })
       );
+    } catch {
+      dispatch(
+        showToast({
+          message: tr('Could not connect. Your data is safe on this device and will be sent later.'),
+          type: 'error',
+        })
+      );
     } finally {
+      dispatch(setPendingSyncCount(await countPending()));
       dispatch(setIsSyncing(false));
     }
   }
@@ -179,14 +138,14 @@ export default function AppLayout() {
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-1.5">
                         <h1 className="text-sm font-extrabold tracking-tight text-white truncate">
-                          {t(lang, 'appName')}
+                          {tr('SmartDukaan')}
                         </h1>
-                        <span className="rounded-full border border-emerald-400/40 bg-emerald-400/15 px-1.5 py-0.5 text-[9px] font-bold tracking-wider text-emerald-200">
-                          {isOwner ? 'Owner' : 'Staff'}
+                        <span className="rounded-full border border-emerald-400/40 bg-emerald-400/15 px-1.5 py-0.5 text-xs font-bold tracking-wider text-emerald-200">
+                          {isOwner ? tr('Owner') : tr('Staff')}
                         </span>
                       </div>
-                      <p className="text-[11px] text-emerald-200/75 truncate">
-                        {shop?.name || 'SmartDukaan Store'}
+                      <p className="text-xs text-emerald-200/75 truncate">
+                        {shop?.name || tr('SmartDukaan Store')}
                       </p>
                     </div>
           )}
@@ -197,7 +156,7 @@ export default function AppLayout() {
                   {navGroups.map((group) => (
                     <div key={group.title} className="space-y-1">
                       {!isCollapsed && (
-                        <p className="px-3 pb-1 text-[10px] font-bold uppercase tracking-widest text-emerald-200/45">
+                        <p className="px-3 pb-1 text-xs font-bold uppercase tracking-widest text-emerald-200/45">
                           {group.title}
                         </p>
                       )}
@@ -228,7 +187,7 @@ export default function AppLayout() {
                                     {!isCollapsed && <span className="truncate">{item.label}</span>}
                                   </span>
                                   {!isCollapsed && item.badge > 0 && (
-                                    <span className="rounded-full bg-amber-400 px-2 py-0.5 text-[10px] font-extrabold text-slate-900 shrink-0 shadow-xs">
+                                    <span className="rounded-full bg-amber-400 px-2 py-0.5 text-xs font-extrabold text-slate-900 shrink-0 shadow-xs">
                                       {item.badge}
                                     </span>
                                   )}
@@ -241,6 +200,28 @@ export default function AppLayout() {
                     </div>
                   ))}
                 </nav>
+
+                {/* Phones have no room for these in the header */}
+                {onNavigate && (
+                  <div className="border-t border-white/10 p-3 space-y-1 text-[13px] font-semibold text-emerald-100/90">
+                    <button
+                      type="button"
+                      onClick={() => dispatch(toggleTheme())}
+                      className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 hover:bg-white/10"
+                    >
+                      {theme === 'dark' ? <Sun className="h-[18px] w-[18px]" /> : <Moon className="h-[18px] w-[18px]" />}
+                      {theme === 'dark' ? tr('Light screen') : tr('Dark screen')}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleLogout}
+                      className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-rose-200 hover:bg-white/10"
+                    >
+                      <LogOut className="h-[18px] w-[18px]" />
+                      {tr('Logout')}
+                    </button>
+                  </div>
+                )}
                       </div>
                     );
   }
@@ -298,7 +279,7 @@ export default function AppLayout() {
                               type="button"
                               onClick={() => setSidebarCollapsed((c) => !c)}
                               className="hidden md:flex h-9 w-9 items-center justify-center rounded-xl text-emerald-100 hover:bg-white/10 transition"
-                              title="Toggle sidebar"
+                              title={tr('Menu')}
                             >
                               <Menu className="h-5 w-5" />
                             </button>
@@ -308,63 +289,63 @@ export default function AppLayout() {
                               type="button"
                               onClick={() => setMobileDrawerOpen(true)}
                               className="md:hidden flex h-9 w-9 items-center justify-center rounded-xl text-emerald-100 hover:bg-white/10 transition"
-                              title="Open menu"
+                              title={tr('Menu')}
                             >
                               <Menu className="h-5 w-5" />
                             </button>
 
                             <div className="min-w-0">
                               <p className="text-sm sm:text-base font-bold text-white truncate">
-                                Welcome back, {user?.name?.split(' ')[0] || 'Owner'}!
+                                {shop?.name || tr('SmartDukaan')}
                               </p>
-                              <p className="text-[11px] text-emerald-200/80 truncate md:hidden">
-                                {shop?.name || 'SmartDukaan'} •{' '}
-                                {(user?.role || 'owner') === 'owner'
-                                  ? 'Owner'
-                                  : `Counter ${user?.assignedCounter || 'C1'}`}
+                              <p className="text-xs text-emerald-200/80 truncate md:hidden">
+                                {isOwner ? tr('Owner') : `${user?.name || ''} • ${tr('Counter')} ${user?.assignedCounter || 'C1'}`}
                               </p>
                             </div>
                           </div>
 
-                          {/* Center Date & Time (Desktop) */}
-                          <div className="hidden lg:flex items-center gap-2.5 text-xs font-medium text-emerald-100/85">
-                            <span>{nowStr}</span>
-                            <span className="inline-flex items-center gap-1.5 rounded-full bg-white/10 px-2.5 py-1 text-[11px] font-semibold">
-                              {isOnline ? (
-                                <Wifi className="h-3.5 w-3.5 text-emerald-400" />
-                              ) : (
-                                <WifiOff className="h-3.5 w-3.5 text-amber-400" />
-                              )}
-                              {isOnline ? t(lang, 'online') : t(lang, 'offline')}
+                          {/* Internet state, bills waiting, and "send now" in one button */}
+                          <button
+                            type="button"
+                            onClick={handleManualSync}
+                            disabled={isSyncing}
+                            title={tr('Tap to upload bills and get the latest data')}
+                            className={`ml-auto mr-2 inline-flex shrink-0 items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-bold transition ${
+                              isOnline && pendingSyncCount === 0
+                                ? 'bg-white/10 text-emerald-100 hover:bg-white/20'
+                                : 'bg-amber-400 text-slate-900 hover:bg-amber-300'
+                            }`}
+                          >
+                            {isSyncing ? (
+                              <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                            ) : isOnline ? (
+                              <Wifi className="h-3.5 w-3.5" />
+                            ) : (
+                              <WifiOff className="h-3.5 w-3.5" />
+                            )}
+                            <span className={isOnline ? 'hidden sm:inline' : ''}>
+                              {isOnline ? tr('Online') : tr('No internet')}
                             </span>
-                            <button
-                              type="button"
-                              onClick={handleManualSync}
-                              title="Sync bills & refresh cloud data"
-                              className="inline-flex items-center gap-1 rounded-full bg-white/10 px-2.5 py-1 text-[11px] font-semibold text-emerald-100 hover:bg-white/20 transition"
-                            >
-                              <RefreshCw className={`h-3 w-3 ${isSyncing ? 'animate-spin' : ''}`} />
-                              {pendingSyncCount > 0 ? `Sync (${pendingSyncCount})` : 'Sync'}
-                            </button>
-                          </div>
+                            {pendingSyncCount > 0 && <span>{tr('{0} to upload', pendingSyncCount)}</span>}
+                          </button>
 
                           {/* Right Controls & User Profile */}
                           <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
                             <button
                               type="button"
                               onClick={() => dispatch(toggleLang())}
-                              className="flex items-center gap-1 rounded-xl bg-white/10 px-2.5 py-1.5 text-[11px] font-bold text-white hover:bg-white/20 transition"
-                              title="Switch language"
+                              className="flex items-center gap-1 rounded-xl bg-white/10 px-2.5 py-1.5 text-xs font-bold text-white hover:bg-white/20 transition"
+                              title={tr('हिन्दी / English')}
                             >
                               <Languages className="h-3.5 w-3.5 text-emerald-300" />
-                              <span className="hidden sm:inline">{lang === 'en' ? 'हिन्दी' : 'EN'}</span>
+                              <span>{lang === 'en' ? 'हिन्दी' : 'EN'}</span>
                             </button>
 
                             <button
                               type="button"
                               onClick={() => dispatch(toggleTheme())}
-                              className="flex h-8 w-8 items-center justify-center rounded-xl bg-white/10 text-white hover:bg-white/20 transition"
-                              title="Toggle theme"
+                              className="hidden sm:flex h-8 w-8 items-center justify-center rounded-xl bg-white/10 text-white hover:bg-white/20 transition"
+                              title={tr('Light or dark screen')}
                             >
                               {theme === 'dark' ? (
                                 <Sun className="h-4 w-4 text-amber-300" />
@@ -375,16 +356,12 @@ export default function AppLayout() {
 
                             <button
                               type="button"
-                              onClick={handleManualSync}
-                              className="relative flex h-8 w-8 items-center justify-center rounded-xl bg-white/10 text-white hover:bg-white/20 transition"
-                              title="Sync notifications"
+                              onClick={() => setHelpOpen(true)}
+                              className="flex h-8 items-center gap-1 rounded-xl bg-white/10 px-2 text-xs font-bold text-white hover:bg-white/20 transition"
+                              title={tr('Help')}
                             >
-                              <Bell className="h-4 w-4 text-emerald-100" />
-                              {pendingSyncCount > 0 && (
-                                <span className="absolute -top-1 -right-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-rose-500 px-1 text-[9px] font-bold text-white">
-                                  {pendingSyncCount}
-                                </span>
-                              )}
+                              <CircleHelp className="h-4 w-4 text-emerald-100" />
+                              <span className="hidden sm:inline">{tr('Help')}</span>
                             </button>
 
                             <div className="hidden sm:flex items-center gap-2.5 pl-2 border-l border-white/15">
@@ -393,12 +370,12 @@ export default function AppLayout() {
                               </div>
                               <div className="hidden xl:block leading-tight">
                                 <p className="text-xs font-bold text-white truncate max-w-[120px]">
-                                  {user?.name || 'Owner'}
+                                  {user?.name || tr('Owner')}
                                 </p>
-                                <p className="text-[10px] text-emerald-200/80 capitalize">
+                                <p className="text-xs text-emerald-200/80 capitalize">
                                   {(user?.role || 'owner') === 'owner'
-                                    ? 'Owner'
-                                    : `Cashier • ${user?.assignedCounter || 'C1'}`}
+                                    ? tr('Owner')
+                                    : `${tr('Cashier')} • ${user?.assignedCounter || 'C1'}`}
                                 </p>
                               </div>
                             </div>
@@ -406,11 +383,11 @@ export default function AppLayout() {
                             <button
                               type="button"
                               onClick={handleLogout}
-                              title={t(lang, 'logout')}
-                              className="inline-flex items-center gap-1.5 rounded-xl bg-rose-500/20 border border-rose-400/30 px-2.5 py-1.5 text-[11px] font-bold text-rose-100 hover:bg-rose-500 hover:text-white transition cursor-pointer"
+                              title={tr('Logout')}
+                              className="hidden sm:inline-flex items-center gap-1.5 rounded-xl bg-rose-500/20 border border-rose-400/30 px-2.5 py-1.5 text-xs font-bold text-rose-100 hover:bg-rose-500 hover:text-white transition cursor-pointer"
                             >
                               <LogOut className="h-3.5 w-3.5 shrink-0" />
-                              <span className="hidden sm:inline">{t(lang, 'logout')}</span>
+                              <span className="hidden sm:inline">{tr('Logout')}</span>
                             </button>
                           </div>
                         </header>
@@ -422,14 +399,14 @@ export default function AppLayout() {
 
                         {/* Mobile Bottom Navigation */}
                         <nav className="md:hidden fixed bottom-0 inset-x-0 z-30 flex items-center justify-around border-t border-slate-200 bg-white/95 py-1.5 backdrop-blur-md dark:border-slate-800 dark:bg-slate-900/95">
-                          {navItems.slice(0, 5).map((item) => {
+                          {bottomItems.map((item) => {
                             const Icon = item.icon;
                             return (
                               <NavLink
                                 key={item.to}
                                 to={item.to}
                                 className={({ isActive }) =>
-                                  `relative flex flex-col items-center gap-0.5 rounded-xl px-2.5 py-1.5 text-[10px] font-bold transition ${isActive
+                                  `relative flex flex-col items-center gap-0.5 rounded-xl px-2.5 py-1.5 text-xs font-bold transition ${isActive
                                     ? 'text-emerald-600 dark:text-emerald-400'
                                     : 'text-slate-500 dark:text-slate-400'
                                   }`
@@ -438,14 +415,23 @@ export default function AppLayout() {
                                 <Icon className="h-5 w-5" />
                                 <span>{item.label}</span>
                                 {item.badge > 0 && (
-                                  <span className="absolute top-1 right-1.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-amber-500 px-1 text-[9px] font-bold text-white">
+                                  <span className="absolute top-1 right-1.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-amber-500 px-1 text-xs font-bold text-white">
                                     {item.badge}
                                   </span>
                                 )}
                               </NavLink>
                             );
                           })}
+                          <button
+                            type="button"
+                            onClick={() => setMobileDrawerOpen(true)}
+                            className="flex flex-col items-center gap-0.5 rounded-xl px-2.5 py-1.5 text-xs font-bold text-slate-500 dark:text-slate-400"
+                          >
+                            <Menu className="h-5 w-5" />
+                            <span>{tr('More')}</span>
+                          </button>
                         </nav>
+                        {helpOpen && <HelpModal shop={shop} onClose={() => setHelpOpen(false)} />}
                       </div>
                     </div>
                     );

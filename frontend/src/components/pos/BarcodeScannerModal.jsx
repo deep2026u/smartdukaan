@@ -2,8 +2,10 @@ import { useEffect, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { BrowserMultiFormatReader } from '@zxing/browser';
 import { X, Camera, ScanBarcode, Keyboard, Zap } from 'lucide-react';
+import { tr, useLang } from '../../utils/i18n';
 
 export default function BarcodeScannerModal({ isOpen, onClose, onDetected, sampleProducts = [] }) {
+  useLang();
   const videoRef = useRef(null);
   const streamRef = useRef(null);
   const zxingControlsRef = useRef(null);
@@ -21,7 +23,7 @@ export default function BarcodeScannerModal({ isOpen, onClose, onDetected, sampl
       try {
         if (!navigator.mediaDevices?.getUserMedia) {
           setCameraError(
-            'Camera API not available in this browser (HTTPS or localhost required). Enter barcode manually below.'
+            tr('The camera cannot be used here. Type the barcode number below.')
           );
           return;
         }
@@ -84,7 +86,7 @@ export default function BarcodeScannerModal({ isOpen, onClose, onDetected, sampl
         }
       } catch {
         setCameraError(
-          'Camera permission denied or no camera found. Enter barcode manually below.'
+          tr('The camera is blocked or missing. Allow it, or type the barcode number below.')
         );
       }
     }
@@ -134,10 +136,10 @@ export default function BarcodeScannerModal({ isOpen, onClose, onDetected, sampl
                 </div>
                 <div>
                   <h3 className="text-base font-bold text-slate-900 dark:text-white">
-                    Barcode / QR Scanner
+                    {tr('Scan Barcode')}
                   </h3>
                   <p className="text-xs text-slate-500">
-                    Hold barcode steady in front of mobile or laptop camera
+                    {tr('Hold the barcode still in front of the camera')}
                   </p>
                 </div>
               </div>
@@ -182,7 +184,7 @@ export default function BarcodeScannerModal({ isOpen, onClose, onDetected, sampl
                   type="text"
                   value={manualCode}
                   onChange={(e) => setManualCode(e.target.value)}
-                  placeholder="Type or USB-scan barcode..."
+                  placeholder={tr('Or type the barcode number')}
                   className="w-full rounded-xl border border-slate-200 bg-slate-50 py-2.5 pl-9 pr-3 text-sm focus:border-teal-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800"
                 />
               </div>
@@ -190,16 +192,16 @@ export default function BarcodeScannerModal({ isOpen, onClose, onDetected, sampl
                 type="submit"
                 className="rounded-xl bg-teal-600 px-4 py-2.5 text-sm font-bold text-white hover:bg-teal-700"
               >
-                Add
+                {tr('Add')}
               </button>
             </form>
 
             {/* Quick Catalog Test Scan */}
             {sampleProducts.length > 0 && (
               <div>
-                <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 mb-2 flex items-center gap-1">
+                <p className="text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2 flex items-center gap-1">
                   <Zap className="h-3.5 w-3.5 text-amber-500" />
-                  Quick Test Scan (From Your Catalog)
+                  {tr('Or choose a product')}
                 </p>
                 <div className="flex flex-wrap gap-1.5">
                   {sampleProducts.slice(0, 4).map((p) => (

@@ -41,11 +41,13 @@ export const superAdminAuth = {
 
 export const superAdminApi = {
   getDashboard: (params) => adminApi.get('/dashboard', { params }),
+  globalSearch: (q, limit = 10) => adminApi.get('/search', { params: { q, limit } }),
   listShops: (params) => adminApi.get('/shops', { params }),
   getShopDetails: (businessId) => adminApi.get(`/shops/${businessId}`),
   updateShopStatus: (businessId, payload) => adminApi.patch(`/shops/${businessId}/status`, payload),
   assignSubscription: (businessId, payload) => adminApi.post(`/shops/${businessId}/subscription`, payload),
   listUsers: (params) => adminApi.get('/users', { params }),
+  resetUserPassword: (id) => adminApi.post(`/users/${id}/reset-password`),
   updateUserStatus: (id, payload) => adminApi.patch(`/users/${id}/status`, payload),
   listPlans: () => adminApi.get('/plans'),
   upsertPlan: (payload) => adminApi.post('/plans', payload),

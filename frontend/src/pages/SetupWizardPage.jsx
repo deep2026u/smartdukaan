@@ -7,6 +7,7 @@ import { db, DEFAULT_SHOP } from '../services/db';
 import { shopApi } from '../services/api';
 import { setShopProfile, logout } from '../store/authSlice';
 import { setLang, showToast } from '../store/uiSlice';
+import { tr } from '../utils/i18n';
 
 export default function SetupWizardPage() {
   const dispatch = useDispatch();
@@ -42,7 +43,7 @@ export default function SetupWizardPage() {
 
   async function completeSetup() {
     if (!form.name.trim()) {
-      dispatch(showToast({ message: 'Shop Name is required', type: 'error' }));
+      dispatch(showToast({ message: tr('Enter your shop name'), type: 'error' }));
       setStep(1);
       return;
     }
@@ -59,24 +60,27 @@ export default function SetupWizardPage() {
         counterPrefix: form.counterPrefix.trim().toUpperCase() || 'C1',
         setupCompleted: true,
       };
+      // Saved on the server first: a rejected GSTIN or mobile must be fixed here, not lost
+      await shopApi.updateProfile(updatedShop);
       await db.shopProfile.put(updatedShop);
-      if (localStorage.getItem('sd_token')) {
-        try {
-          await shopApi.updateProfile(updatedShop);
-        } catch {
-          // ignore offline error
-        }
-      }
       dispatch(setShopProfile(updatedShop));
       dispatch(setLang(form.lang));
       dispatch(logout());
       dispatch(
         showToast({
-          message: 'Registration complete! Please sign in with your mobile & password.',
+          message: tr('Your shop is ready. Now sign in.'),
           type: 'success',
         })
       );
       navigate('/login', { replace: true });
+    } catch (err) {
+      dispatch(
+        showToast({
+          message:
+            err.response?.data?.message || tr('Not saved. Check your internet and try again.'),
+          type: 'error',
+        })
+      );
     } finally {
       setSaving(false);
     }
@@ -84,7 +88,7 @@ export default function SetupWizardPage() {
 
   function handleNextStep() {
     if (step === 1 && !form.name.trim()) {
-      dispatch(showToast({ message: 'Please enter your Shop Name', type: 'error' }));
+      dispatch(showToast({ message: tr('Enter your shop name'), type: 'error' }));
       return;
     }
     setStep((s) => Math.min(3, s + 1));
@@ -96,8 +100,8 @@ export default function SetupWizardPage() {
         {/* Progress Header */}
         <div className="mb-6">
           <div className="flex items-center justify-between text-xs font-bold uppercase tracking-wider text-teal-600 mb-2">
-            <span>Shop Registration Setup</span>
-            <span>Step {step} of 3</span>
+            <span>{tr('Your new shop')}</span>
+            <span>{tr('Step {0} of 3', step)}</span>
           </div>
           <div className="h-2 w-full rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
             <div
@@ -120,14 +124,14 @@ export default function SetupWizardPage() {
                   <Store className="h-5 w-5" />
                 </div>
                 <div>
-                  <h2 className="text-lg font-bold text-slate-900 dark:text-white">Shop Profile</h2>
-                  <p className="text-xs text-slate-500">Printed on your customer invoices & WhatsApp bills</p>
+                  <h2 className="text-lg font-bold text-slate-900 dark:text-white">{tr('Shop details')}</h2>
+                  <p className="text-xs text-slate-500">{tr('This is printed on your bills')}</p>
                 </div>
               </div>
 
               <div>
                 <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                  Shop Name *
+                  {tr('Shop Name *')}
                 </label>
                 <input
                   type="text"
@@ -139,7 +143,7 @@ export default function SetupWizardPage() {
 
               <div>
                 <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                  Shop Address
+                  {tr('Shop Address')}
                 </label>
                 <textarea
                   rows={2}
@@ -152,7 +156,7 @@ export default function SetupWizardPage() {
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                    Contact Phone
+                    {tr('Shop mobile number')}
                   </label>
                   <input
                     type="tel"
@@ -163,7 +167,7 @@ export default function SetupWizardPage() {
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                    GSTIN (Optional)
+                    {tr('GSTIN (Optional)')}
                   </label>
                   <input
                     type="text"
@@ -184,14 +188,14 @@ export default function SetupWizardPage() {
                   <Receipt className="h-5 w-5" />
                 </div>
                 <div>
-                  <h2 className="text-lg font-bold text-slate-900 dark:text-white">Billing & UPI Settings</h2>
-                  <p className="text-xs text-slate-500">Configure your UPI QR and preferred POS language</p>
+                  <h2 className="text-lg font-bold text-slate-900 dark:text-white">{tr('UPI and language')}</h2>
+                  <p className="text-xs text-slate-500">{tr('You can change these later in Settings')}</p>
                 </div>
               </div>
 
               <div>
                 <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                  Shop UPI ID (for dynamic QR on checkout)
+                  {tr('UPI ID (to show the payment QR)')}
                 </label>
                 <input
                   type="text"
@@ -204,15 +208,15 @@ export default function SetupWizardPage() {
 
               <div>
                 <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                  POS Language
+                  {tr('Language')}
                 </label>
                 <select
                   value={form.lang}
                   onChange={(e) => setForm({ ...form, lang: e.target.value })}
                   className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm font-medium focus:border-teal-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800"
                 >
-                  <option value="en">English</option>
-                  <option value="hi">हिन्दी (Hindi)</option>
+                  <option value="en">{tr('English')}</option>
+                  <option value="hi">{tr('हिन्दी (Hindi)')}</option>
                 </select>
               </div>
             </div>
@@ -225,19 +229,19 @@ export default function SetupWizardPage() {
               </div>
               <div>
                 <h2 className="text-xl font-extrabold text-slate-900 dark:text-white">
-                  Shop Registration Complete!
+                  {tr('Your shop is ready')}
                 </h2>
                 <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
-                  Your shop profile and billing settings are saved. Sign in next to open your Dashboard.
+                  {tr('Check the details, then sign in.')}
                 </p>
               </div>
               <div className="rounded-2xl bg-slate-50 p-4 text-left text-xs space-y-1.5 dark:bg-slate-800">
-                <p><span className="font-semibold">Shop:</span> {form.name}</p>
-                <p><span className="font-semibold">Phone:</span> {form.phone || 'Not set'}</p>
-                <p><span className="font-semibold">Address:</span> {form.address || 'Not set'}</p>
-                <p><span className="font-semibold">GSTIN:</span> {form.gstin || 'Unregistered / Exempt'}</p>
-                <p><span className="font-semibold">UPI ID:</span> {form.upiId || 'Not set'}</p>
-                <p><span className="font-semibold">POS Language:</span> {form.lang === 'hi' ? 'हिन्दी (Hindi)' : 'English'}</p>
+                <p><span className="font-semibold">{tr('Shop:')}</span> {form.name}</p>
+                <p><span className="font-semibold">{tr('Phone:')}</span> {form.phone || tr('Not added')}</p>
+                <p><span className="font-semibold">{tr('Address:')}</span> {form.address || tr('Not added')}</p>
+                <p><span className="font-semibold">{tr('GSTIN:')}</span> {form.gstin || tr('Not added')}</p>
+                <p><span className="font-semibold">{tr('UPI ID:')}</span> {form.upiId || tr('Not added')}</p>
+                <p><span className="font-semibold">{tr('Language:')}</span> {form.lang === 'hi' ? 'हिन्दी (Hindi)' : 'English'}</p>
               </div>
             </div>
           )}
@@ -251,7 +255,7 @@ export default function SetupWizardPage() {
                 className="flex items-center gap-1.5 rounded-xl border border-slate-200 px-4 py-2.5 text-sm font-semibold text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
               >
                 <ArrowLeft className="h-4 w-4" />
-                Back
+                {tr('Back')}
               </button>
             ) : (
               <button
@@ -259,7 +263,7 @@ export default function SetupWizardPage() {
                 onClick={completeSetup}
                 className="text-xs font-semibold text-slate-400 hover:text-slate-600"
               >
-                Skip setup
+                {tr('Skip')}
               </button>
             )}
 
@@ -269,7 +273,7 @@ export default function SetupWizardPage() {
                 onClick={handleNextStep}
                 className="flex items-center gap-2 rounded-xl bg-teal-600 px-6 py-2.5 text-sm font-bold text-white shadow-sm hover:bg-teal-700"
               >
-                Continue
+                {tr('Continue')}
                 <ArrowRight className="h-4 w-4" />
               </button>
             ) : (
@@ -279,7 +283,7 @@ export default function SetupWizardPage() {
                 onClick={completeSetup}
                 className="flex items-center gap-2 rounded-xl bg-emerald-600 px-6 py-3 text-sm font-bold text-white shadow-md hover:bg-emerald-700 disabled:opacity-60"
               >
-                {saving ? 'Saving...' : 'Complete & Go to Login'}
+                {saving ? tr('Saving...') : tr('Go to sign in')}
                 <ArrowRight className="h-4 w-4" />
               </button>
             )}

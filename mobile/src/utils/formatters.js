@@ -1,9 +1,32 @@
 export function formatINR(amount) {
   const num = Number(amount || 0);
-  return `₹${num.toLocaleString('en-IN', {
+  return `${num < 0 ? '-' : ''}₹${Math.abs(num).toLocaleString('en-IN', {
     minimumFractionDigits: num % 1 === 0 ? 0 : 2,
     maximumFractionDigits: 2,
   })}`;
+}
+
+/** Reads an amount as people type it: "1,200", "₹50" and "5%" work. Empty is 0; anything else is NaN. */
+export function toNumber(text) {
+  const clean = String(text ?? '').replace(/[₹,%\s]/g, '');
+  return clean === '' ? 0 : Number(clean);
+}
+
+export const round2 = (n) => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
+export const round3 = (n) => Math.round((Number(n) + Number.EPSILON) * 1000) / 1000;
+
+/** The 10-digit mobile number, or '' when there is none. */
+export function cleanPhone(value) {
+  const digits = String(value || '').replace(/\D/g, '');
+  return digits.length >= 10 ? digits.slice(-10) : '';
+}
+
+/** YYYY-MM-DD on the shop's own calendar (toISOString would give yesterday until 5:30 am). */
+export function localDay(value = new Date()) {
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return '';
+  const two = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}`;
 }
 
 export function formatDateTime(iso) {
@@ -14,6 +37,22 @@ export function formatDateTime(iso) {
     hour: '2-digit',
     minute: '2-digit',
   });
+}
+
+/** Day and month only, such as 18 Dec. */
+export const formatDay = (iso) =>
+  iso ? new Date(iso).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' }) : '';
+
+/** The customer's name, or '' for a walk-in sale (the server stores those as "Customer"). */
+export function customerName(bill) {
+  const { name = '', phone } = bill.customer || {};
+  return !phone && /^(walk-in )?customer$/i.test(String(name).trim()) ? '' : name;
+}
+
+/** "2 packet", "500 g" or "1.5 kg". */
+export function quantityText(item) {
+  if (!item.isLoose) return `${item.qty} ${item.unit || ''}`.trim();
+  return item.weightGrams >= 1000 ? `${round2(item.weightGrams / 1000)} kg` : `${item.weightGrams} g`;
 }
 
 export function generateInvoiceNumber(prefix = 'C1', seq = 1) {
@@ -31,18 +70,14 @@ export function buildWhatsAppBillUrl(bill, shop) {
     `--------------------------------`,
     `Bill No: *${bill.invoiceNumber}*`,
     `Date: ${formatDateTime(bill.createdAt)}`,
-    bill.customer?.name ? `Customer: ${bill.customer.name}` : null,
+    customerName(bill) ? `Customer: ${customerName(bill)}` : null,
     last10 ? `Mobile: ${last10}` : null,
     `--------------------------------`,
-    ...(bill.items || []).map((item) => {
-      const qtyLabel = item.isLoose
-        ? item.weightGrams >= 1000
-          ? `${(item.weightGrams / 1000).toFixed(2)}kg`
-          : `${item.weightGrams}g`
-        : `${item.qty} ${item.unit}`;
-      return `• ${item.name} (${qtyLabel}) — *${formatINR(item.lineTotal)}*`;
-    }),
+    ...(bill.items || []).map(
+      (item) => `• ${item.name} (${quantityText(item)}) — *${formatINR(item.lineTotal)}*`
+    ),
     `--------------------------------`,
+    bill.billDiscountAmount > 0 ? `Discount: -${formatINR(bill.billDiscountAmount)}` : null,
     bill.gstTotal > 0 ? `GST: ${formatINR(bill.gstTotal)}` : null,
     `*Grand Total: ${formatINR(bill.grandTotal)}*`,
     `Payment: ${String(bill.payment?.mode || 'cash').toUpperCase()}`,

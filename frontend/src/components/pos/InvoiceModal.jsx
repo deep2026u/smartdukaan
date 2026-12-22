@@ -10,10 +10,13 @@ import {
   FileDown,
   Languages,
 } from 'lucide-react';
-import { formatDateTime, formatINR, buildWhatsAppBillUrl } from '../../utils/formatters';
+import { customerName, formatDateTime, formatINR, buildWhatsAppBillUrl } from '../../utils/formatters';
+import { tr, useLang } from '../../utils/i18n';
 
 export default function InvoiceModal({ bill, shop, onClose, onNewBill, onReturnBill }) {
-  const [invoiceLang, setInvoiceLang] = useState('en');
+  const appLang = useLang();
+  const [chosenLang, setInvoiceLang] = useState(null);
+  const invoiceLang = chosenLang || appLang;
   const [paperSize, setPaperSize] = useState(() => shop?.paperSize || '80mm'); // '80mm' | '58mm'
 
   if (!bill) return null;
@@ -73,12 +76,12 @@ export default function InvoiceModal({ bill, shop, onClose, onNewBill, onReturnB
               {isReturned ? (
                 <span className="text-rose-600 flex items-center gap-1.5 uppercase">
                   <RotateCcw className="h-4 w-4" />
-                  Bill {bill.status}
+                  {tr('Bill returned')}
                 </span>
               ) : (
                 <span className="text-emerald-600 flex items-center gap-1.5">
                   <CheckCircle2 className="h-5 w-5" />
-                  Bill Saved ({bill.syncStatus === 'synced' ? 'Synced' : 'Saved Offline'})
+                  {onNewBill ? tr('Bill saved') : tr('Bill details')}
                 </span>
               )}
             </div>
@@ -95,7 +98,7 @@ export default function InvoiceModal({ bill, shop, onClose, onNewBill, onReturnB
           <div className="flex items-center justify-between gap-2 mb-2.5">
             <button
               type="button"
-              onClick={() => setInvoiceLang((l) => (l === 'en' ? 'hi' : 'en'))}
+              onClick={() => setInvoiceLang(invoiceLang === 'en' ? 'hi' : 'en')}
               className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[11px] font-bold text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
             >
               <Languages className="h-3.5 w-3.5 text-teal-600" />
@@ -149,7 +152,7 @@ export default function InvoiceModal({ bill, shop, onClose, onNewBill, onReturnB
               </span>
               <span>{formatDateTime(bill.createdAt)}</span>
             </div>
-            {bill.customer?.name && (
+            {customerName(bill) && (
               <p className="text-[11px] mb-2">
                 {labels.customer}: {bill.customer.name}{' '}
                 {bill.customer.phone ? `(${bill.customer.phone})` : ''}
@@ -277,13 +280,13 @@ export default function InvoiceModal({ bill, shop, onClose, onNewBill, onReturnB
               className="flex items-center justify-center gap-1.5 rounded-2xl border border-slate-200 bg-slate-50 py-3 text-xs font-bold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
             >
               <Printer className="h-4 w-4" />
-              Print
+              {tr('Print')}
             </button>
             <button
               type="button"
               onClick={() => window.print()}
               className="flex items-center justify-center gap-1.5 rounded-2xl border border-slate-200 bg-slate-50 py-3 text-xs font-bold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
-              title="Save as PDF via Print dialog"
+              title={tr('Print or save PDF')}
             >
               <FileDown className="h-4 w-4 text-teal-600" />
               PDF
@@ -297,7 +300,7 @@ export default function InvoiceModal({ bill, shop, onClose, onNewBill, onReturnB
               className="mt-2.5 w-full flex items-center justify-center gap-2 rounded-2xl border border-rose-200 bg-rose-50 py-2.5 text-xs font-bold text-rose-600 hover:bg-rose-100 dark:border-rose-900 dark:bg-rose-950/40 dark:text-rose-300"
             >
               <RotateCcw className="h-4 w-4" />
-              Return / Cancel Bill (Restore Stock)
+              {tr('Return Bill')}
             </button>
           )}
 
@@ -308,7 +311,7 @@ export default function InvoiceModal({ bill, shop, onClose, onNewBill, onReturnB
               className="mt-2.5 w-full flex items-center justify-center gap-2 rounded-2xl bg-teal-600 py-3.5 text-sm font-bold text-white hover:bg-teal-700 transition"
             >
               <PlusCircle className="h-4 w-4" />
-              Start New Bill
+              {tr('Make next bill')}
             </button>
           )}
         </motion.div>
