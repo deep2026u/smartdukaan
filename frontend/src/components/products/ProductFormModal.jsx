@@ -195,7 +195,7 @@ export default function ProductFormModal({
                     step="any"
                     value={form.purchasePrice}
                     onChange={set('purchasePrice')}
-                    placeholder={tr('To see your profit')}
+                    placeholder={tr('With GST, as on the supplier bill')}
                     className={INPUT}
                   />
                 </Field>
@@ -204,7 +204,6 @@ export default function ProductFormModal({
                 <input
                   type="number"
                   required
-                  min={0}
                   step="any"
                   value={form.stock}
                   onChange={set('stock')}

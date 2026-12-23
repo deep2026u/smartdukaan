@@ -21,6 +21,7 @@ import {
   dedupeCustomersAndBills,
   loadCashEntries,
   pullLatestFromCloud,
+  returnBillItems,
   returnOrCancelBill,
   syncPendingBillsToServer,
   uploadNow,
@@ -29,8 +30,10 @@ import { customerName, buildWhatsAppBillUrl, formatDateTime, formatINR, localDay
 import { setIsSyncing, setPendingSyncCount, showToast } from '../store/uiSlice';
 import { useAutoRefresh } from '../utils/useAutoRefresh';
 import InvoiceModal from '../components/pos/InvoiceModal';
+import ReturnItemsModal from '../components/pos/ReturnItemsModal';
 import Pagination from '../components/common/Pagination';
 import { billCounter, counterOf, isOwnerUser, paymentsAtCounter, udhaarCustomerIds, visibleBills } from '../utils/access';
+import { billProfit, indexProducts, itemProfit } from '../utils/billMath';
 import { isUdhaarPayment, paidOnBill, payModeLabel, udhaarGiven } from '../utils/cash';
 import { tr, useLang } from '../utils/i18n';
 
@@ -73,6 +76,7 @@ export default function BillsPage() {
   const [search, setSearch] = useState('');
   const [page, setPage] = useState(1);
   const [selectedBill, setSelectedBill] = useState(null);
+  const [returningBill, setReturningBill] = useState(null);
   const [reportMode, setReportMode] = useState('day'); // 'day' | 'month'
   const [reportDate, setReportDate] = useState(() => localDay(new Date()));
   const [reportMonth, setReportMonth] = useState(() => localDay(new Date()).slice(0, 7));
@@ -217,6 +221,37 @@ export default function BillsPage() {
     );
   }
 
+  async function handleReturnItems(lines) {
+    if (!isOwner && user?.permissions?.canBill === false) {
+      dispatch(showToast({ message: tr('Billing is turned off for your login.'), type: 'error' }));
+      return;
+    }
+    const done = await returnBillItems(returningBill.id, lines);
+    setReturningBill(null);
+    if (!done) {
+      dispatch(showToast({ message: tr('Nothing was returned. Please open the bill again.'), type: 'error' }));
+      await loadBills();
+      return;
+    }
+    setSelectedBill(done.bill);
+    const problem = await uploadNow();
+    await loadBills();
+    const { udhaar, cash, upi, card } = done.back;
+    const parts = [
+      udhaar > 0 && tr('{0} taken off Udhaar', formatINR(udhaar)),
+      cash > 0 && tr('give back {0} in cash', formatINR(cash)),
+      upi > 0 && tr('give back {0} by UPI', formatINR(upi)),
+      card > 0 && tr('give back {0} on card', formatINR(card)),
+    ].filter(Boolean);
+    dispatch(
+      showToast(
+        problem
+          ? { message: problem, type: 'error' }
+          : { message: `${tr('Items returned.')} ${parts.join(', ')}`, type: 'success' }
+      )
+    );
+  }
+
   const counters = useMemo(() => {
     const s = new Set(bills.map(billCounter));
     return Array.from(s).sort();
@@ -250,11 +285,7 @@ export default function BillsPage() {
   }, [filteredBills, page]);
 
   const dailyHistory = useMemo(() => {
-    const productMap = new Map();
-    for (const p of products) {
-      if (p.id) productMap.set(p.id, p);
-      if (p._id) productMap.set(p._id, p);
-    }
+    const productMap = indexProducts(products);
     const dayMap = new Map();
     for (const bill of bills) {
       if (bill.status === 'returned' || bill.status === 'cancelled') continue;
@@ -264,16 +295,7 @@ export default function BillsPage() {
       const entry = dayMap.get(iso) || { date: iso, bills: 0, sales: 0, grossProfit: 0, expenses: 0 };
       entry.bills += 1;
       entry.sales += Number(bill.grandTotal || 0);
-      entry.grossProfit -= Number(bill.billDiscountAmount || 0);
-      for (const item of bill.items || []) {
-        const prod = productMap.get(item.productId);
-        const unitCost =
-          prod && Number(prod.purchasePrice) > 0
-            ? Number(prod.purchasePrice)
-            : Number(item.sellingPrice || 0) * 0.85;
-        const qtyEq = item.isLoose ? Number(item.weightGrams || 0) / 1000 : Number(item.qty || 0);
-        entry.grossProfit += Number(item.lineTotal || 0) - unitCost * qtyEq;
-      }
+      entry.grossProfit += billProfit(bill, productMap);
       dayMap.set(iso, entry);
     }
     for (const ce of cashEntries) {
@@ -290,18 +312,14 @@ export default function BillsPage() {
       .map((d) => ({
         ...d,
         sales: Math.round(d.sales * 100) / 100,
-        grossProfit: Math.max(0, Math.round(d.grossProfit * 100) / 100),
+        grossProfit: Math.round(d.grossProfit * 100) / 100,
         expenses: Math.round(d.expenses * 100) / 100,
-        netProfit: Math.round((Math.max(0, d.grossProfit) - d.expenses) * 100) / 100,
+        netProfit: Math.round((d.grossProfit - d.expenses) * 100) / 100,
       }));
   }, [bills, products, cashEntries, counterFilter]);
 
   const periodReport = useMemo(() => {
-    const productMap = new Map();
-    for (const p of products) {
-      if (p.id) productMap.set(p.id, p);
-      if (p._id) productMap.set(p._id, p);
-    }
+    const productMap = indexProducts(products);
     const targetPrefix = reportMode === 'day' ? reportDate : reportMonth;
     const matchedBills = bills.filter((b) => {
       if (b.status === 'returned' || b.status === 'cancelled') return false;
@@ -322,16 +340,9 @@ export default function BillsPage() {
       cashSales += paidOnBill(b, 'cash');
       upiSales += paidOnBill(b, 'upi');
       udhaarSales += paidOnBill(b, 'udhaar');
-      grossProfit -= Number(b.billDiscountAmount || 0);
+      grossProfit += billProfit(b, productMap);
       for (const item of b.items || []) {
-        const prod = productMap.get(item.productId);
-        const unitCost =
-          prod && Number(prod.purchasePrice) > 0
-            ? Number(prod.purchasePrice)
-            : Number(item.sellingPrice || 0) * 0.85;
-        const qtyEq = item.isLoose ? Number(item.weightGrams || 0) / 1000 : Number(item.qty || 0);
-        const itemProfit = Number(item.lineTotal || 0) - unitCost * qtyEq;
-        grossProfit += itemProfit;
+        const profit = itemProfit(b, item, productMap);
         totalUnits += item.isLoose ? 1 : Number(item.qty || 1);
 
         const prev = prodAgg.get(item.name) || {
@@ -346,7 +357,7 @@ export default function BillsPage() {
         if (item.isLoose) prev.grams += Number(item.weightGrams || 0);
         else prev.qty += Number(item.qty || 1);
         prev.sales += Number(item.lineTotal || 0);
-        prev.profit += itemProfit;
+        prev.profit += profit;
         prodAgg.set(item.name, prev);
       }
     }
@@ -381,10 +392,10 @@ export default function BillsPage() {
             : `${r.grams} g`
           : `${r.qty} ${r.unit}`,
         sales: Math.round(r.sales * 100) / 100,
-        profit: Math.max(0, Math.round(r.profit * 100) / 100),
+        profit: Math.round(r.profit * 100) / 100,
       }));
 
-    const cleanGross = Math.max(0, Math.round(grossProfit * 100) / 100);
+    const cleanGross = Math.round(grossProfit * 100) / 100;
     const cleanExp = Math.round(expenses * 100) / 100;
     return {
       periodLabel,
@@ -916,6 +927,16 @@ export default function BillsPage() {
                   <span className="text-sm font-extrabold text-slate-900 dark:text-white font-mono">
                     {bill.invoiceNumber}
                   </span>
+                  {isOwner && bill.priceAlert && (
+                    <span className="rounded-md bg-rose-50 px-2 py-0.5 text-xs font-bold text-rose-700 dark:bg-rose-950/50 dark:text-rose-300">
+                      {tr('Sold below your price')}
+                    </span>
+                  )}
+                  {bill.returns?.length > 0 && (
+                    <span className="rounded-md bg-amber-50 px-2 py-0.5 text-xs font-bold text-amber-800 dark:bg-amber-950/50 dark:text-amber-300">
+                      {tr('Some items returned')}
+                    </span>
+                  )}
                   <span className="rounded-md bg-teal-50 px-2 py-0.5 text-xs font-bold text-teal-700 dark:bg-teal-950/60 dark:text-teal-300">
                     {billCounter(bill)}
                   </span>
@@ -1010,7 +1031,15 @@ export default function BillsPage() {
         shop={shop}
         onClose={() => setSelectedBill(null)}
         onReturnBill={handleReturnBill}
+        onReturnItems={setReturningBill}
       />
+      {returningBill && (
+        <ReturnItemsModal
+          bill={returningBill}
+          onClose={() => setReturningBill(null)}
+          onConfirm={handleReturnItems}
+        />
+      )}
     </div>
   );
 }

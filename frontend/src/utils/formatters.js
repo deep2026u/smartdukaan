@@ -29,6 +29,26 @@ export function generateInvoiceNumber(prefix = 'C1', seq = 1) {
   return `SD-${prefix}-${yr}-${padded}`;
 }
 
+/** "2 packet", "460 g" or "1.25 kg". */
+export function quantityText(item) {
+  if (!item.isLoose) return `${item.qty} ${item.unit || ''}`.trim();
+  const grams = Number(item.weightGrams || 0);
+  return grams >= 1000 ? `${Number((grams / 1000).toFixed(3))} kg` : `${Math.round(grams * 10) / 10} g`;
+}
+
+/** How a bill was paid, such as "Cash ₹200 + Udhaar ₹150". Bills paid one way give just its name. */
+export function paymentText(bill) {
+  const p = bill.payment || {};
+  const parts = [
+    ['Cash', p.cashAmount],
+    ['UPI', p.upiAmount],
+    ['Card', p.cardAmount],
+    ['Udhaar', p.udhaarAmount],
+  ].filter(([, amount]) => Number(amount) > 0);
+  if (parts.length > 1) return parts.map(([way, amount]) => `${way} ${formatINR(amount)}`).join(' + ');
+  return parts[0]?.[0] || { upi: 'UPI', card: 'Card', udhaar: 'Udhaar' }[p.mode] || 'Cash';
+}
+
 export const round2 = (n) => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
 /** Stock is kept to 3 decimals because loose items are sold by the gram. */
 export const round3 = (n) => Math.round((Number(n) + Number.EPSILON) * 1000) / 1000;
@@ -72,16 +92,15 @@ export function buildWhatsAppBillUrl(bill, shop) {
     last10 ? `Mobile: ${last10}` : null,
     `--------------------------------`,
     ...bill.items.map((item) => {
-      const qtyLabel = item.isLoose
-        ? `${item.weightGrams >= 1000 ? `${(item.weightGrams / 1000).toFixed(2)}kg` : `${item.weightGrams}g`}`
-        : `${item.qty} ${item.unit}`;
-      return `• ${item.name} (${qtyLabel}) — *${formatINR(item.lineTotal)}*`;
+      return `• ${item.name} (${quantityText(item)}) — *${formatINR(item.lineTotal)}*`;
     }),
     `--------------------------------`,
     bill.billDiscountAmount > 0 ? `Discount: -${formatINR(bill.billDiscountAmount)}` : null,
     bill.gstTotal > 0 ? `GST: ${formatINR(bill.gstTotal)}` : null,
+    Number(bill.roundOff) ? `Round off: ${formatINR(bill.roundOff)}` : null,
     `*Grand Total: ${formatINR(bill.grandTotal)}*`,
-    `Payment: ${bill.payment.mode.toUpperCase()} (${bill.payment.status.toUpperCase()})`,
+    `Payment: ${paymentText(bill)}`,
+    ...(bill.returns || []).flatMap((r) => r.items.map((i) => `Returned: ${i.name} (${quantityText(i)})`)),
     `Thank you for shopping with us! 🙏`,
   ]
     .filter(Boolean)

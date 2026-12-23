@@ -51,14 +51,11 @@ The web and mobile sync code follow the same rules. Change them together.
 
 **Downloading.** Shop, products and customers are fetched in full. Bills are fetched by change date from a saved cursor, starting with 92 days. The effect of still-pending work is added on top of the server's numbers, so a refresh never undoes an unsent sale. If something is sold during the download, those numbers are fetched again.
 
-**Bill numbers.** `SD-<series>-<year>-<number>`. Each series continues from the highest number known to the device or the server (`shop.invoiceSeqs`).
+**Bill numbers.** `<counter>D<device>-<yy>-<number>`, such as `C1D2-26-0001`: counter C1, device 2. At most 16 characters, as GST requires. The owner's counter is `OW`. A device gets its number once from `POST /shop/device` and keeps it, so two offline devices never print the same bill number. Each series continues from the highest number known to the device or the server (`shop.invoiceSeqs`). Until a device has a number, it uses the older `SD-<series>-<year>-<number>`.
 
-| Billing on | Series |
-| --- | --- |
-| Web, owner | `OWNER` |
-| Web, cashier on counter 1 | `C1` |
-| Mobile, owner | `OWM` |
-| Mobile, cashier on counter 1 | `C1M` |
+**Returned items.** The bill itself becomes smaller, and `returns` keeps what came back and how it was repaid: Udhaar first, then cash, UPI and card. If nothing is left, the whole bill is returned.
+
+**Bill sums.** `billMath.js` exists in the backend, web and mobile. Change all three together. The server refuses a bill whose sums do not add up, puts a cashier's bill on their own counter, and stores the purchase price of that day (`costPrice`), which only the owner sees.
 
 ## API
 
@@ -69,6 +66,7 @@ All paths start with `/api`. Send `Authorization: Bearer <token>`. Errors look l
 | `POST /auth/register`, `/auth/login`, `/auth/forgot-password`, `/auth/reset-password` | Public, rate limited |
 | `GET /auth/me` | Signed in |
 | `GET /shop/profile` · `PUT /shop/profile` | Signed in · owner |
+| `POST /shop/device` | Signed in; gives the device its number for bill numbers |
 | `GET /products` | Signed in; `purchasePrice` only for the owner |
 | `POST /products`, `PUT /products/:id`, `DELETE /products/:id`, `POST /products/bulk-import` | `canManageProducts` |
 | `GET /bills` | Signed in; a cashier gets only their own counter |
@@ -119,6 +117,7 @@ Paging:
 | One bad bill in a batch | The others are saved; the bad one is reported |
 | Two counters sell the same item together | Stock changes are applied inside MongoDB, so none is lost |
 | Price edited while others are selling | Stock is not sent unless it was edited |
+| More sold than the stock shows | The sale goes on with a warning; stock goes below zero and the next purchase fills it |
 | Bill made and returned offline | Both reach the server |
 | Payment for a customer added offline | Matched by mobile number |
 | Sign-in to another shop with unsent bills | Asks first; cancelling keeps them |
@@ -133,6 +132,8 @@ Paging:
 ## Screen text and Hindi
 
 Pages write English and wrap it in `tr('...')` from `frontend/src/utils/i18n.js`; the Hindi is in `utils/hi.js` under the same English text. Values go in as `tr('Only {0} left', n)`. Text without a Hindi line is shown in English. Call `useLang()` in a page so it redraws when the language changes.
+
+In the mobile app, use `components/Text.js`, `components/TextInput.js` and `Alert` from `utils/dialogs.js`. They translate by themselves from `mobile/src/utils/hi.js`; `Only {0} left` there also matches "Only 5 left". Give `Text` the `raw` property for names.
 
 ## Tests
 

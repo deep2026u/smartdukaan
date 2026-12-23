@@ -1,7 +1,9 @@
 import React, { useMemo, useState } from 'react';
-import { RefreshControl, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { RefreshControl, ScrollView, StyleSheet, TouchableOpacity, View } from 'react-native';
+import Text from '../components/Text';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { MenuButton } from '../components/AppMenu';
+import { billProfit, indexProducts } from '../utils/billMath';
 import { useNavigation } from '@react-navigation/native';
 import {
   AlertTriangle,
@@ -24,9 +26,7 @@ import { Button, Chips, Field } from '../components/ui';
 import { useAppStore } from '../store/useAppStore';
 import { counterOf, isOwnerUser, paymentsAtCounter, udhaarCustomerIds } from '../utils/access';
 import {
-  billProfit,
   cashInDrawer,
-  indexProducts,
   isLiveBill,
   isUdhaarPayment,
   moneyReceived,

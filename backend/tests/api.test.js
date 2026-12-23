@@ -28,6 +28,7 @@ const { default: Product } = await import('../src/models/Product.js');
 const { default: Customer } = await import('../src/models/Customer.js');
 const { default: Udhaar } = await import('../src/models/UdhaarTransaction.js');
 const { findMissingUdhaar, restoreUdhaar } = await import('../src/utils/udhaarRepair.js');
+const { takeItemsOff } = await import('../src/utils/billMath.js');
 const { rateForMonth, salaryFor } = await import('../src/utils/salary.js');
 const { default: Invoice } = await import('../src/models/Invoice.js');
 
@@ -207,14 +208,169 @@ test('returns made offline reach the server through sync', async () => {
   assert.equal((await Customer.findOne({ businessId })).udhaarBalance, 0);
 });
 
-test('loose items keep gram accuracy and stock never goes below zero', async () => {
+test('loose items keep gram accuracy, and selling more than the stock is remembered', async () => {
   const { token, businessId } = await newShop();
   await addProduct(token, { stock: 1, isLoose: true });
-  const loose = (g) => [{ productId: 'p1', name: 'Dal', isLoose: true, weightGrams: g, sellingPrice: 50, lineTotal: 5 }];
-  await sync(token, [bill({ items: loose(125) })]);
-  assert.equal((await Product.findOne({ businessId })).stock, 0.875);
-  await sync(token, [bill({ items: loose(5000) })]);
-  assert.equal((await Product.findOne({ businessId })).stock, 0);
+  const loose = (g) => {
+    const total = Math.round(g * 5) / 100;
+    return bill({
+      items: [{ productId: 'p1', name: 'Dal', isLoose: true, weightGrams: g, sellingPrice: 50, lineTotal: total }],
+      subtotal: total,
+      grandTotal: total,
+      payment: { mode: 'cash', cashAmount: total },
+    });
+  };
+  const stock = async () => (await Product.findOne({ businessId })).stock;
+  await sync(token, [loose(125)]);
+  assert.equal(await stock(), 0.875);
+  const big = loose(5000);
+  await sync(token, [big]);
+  assert.equal(await stock(), -4.125);
+  await call('POST', '/inventory/adjust', { token, body: { productId: 'p1', type: 'damaged', quantity: 1 } });
+  assert.equal(await stock(), -4.125);
+  await call('POST', '/inventory/adjust', { token, body: { productId: 'p1', type: 'purchase', quantity: 10 } });
+  assert.equal(await stock(), 5.875);
+  await call('POST', `/bills/${big.clientTxnId}/return`, { token, body: {} });
+  assert.equal(await stock(), 10.875);
+});
+
+test('a bill whose numbers do not add up is refused', async () => {
+  const { token } = await newShop();
+  const refused = async (extra) => (await sync(token, [bill(extra)])).status;
+  assert.equal(await refused({ grandTotal: 1, payment: { mode: 'cash', cashAmount: 1 } }), 400);
+  assert.equal(await refused({ subtotal: 1, grandTotal: 1 }), 400);
+  assert.equal(await refused({ payment: { mode: 'cash', cashAmount: 10 } }), 400);
+  assert.equal(await refused({ roundOff: -50, grandTotal: 50 }), 400);
+  assert.equal(await refused({ billDiscountAmount: 10.4, roundOff: 0.4, grandTotal: 90 }), 200);
+  assert.equal(await refused({ gstTotal: 5, grandTotal: 105, payment: { mode: 'cash', cashAmount: 105 } }), 200);
+});
+
+async function hireCashier(token, assignedCounter = 'C1') {
+  const phone = nextPhone();
+  await call('POST', '/staff', {
+    token,
+    body: { name: 'Cashier', phone, password: 'pass12', assignedCounter, permissions: { canBill: true } },
+  });
+  return (await call('POST', '/auth/login', { body: { phone, password: 'pass12' } })).data.token;
+}
+
+test('staff bills stay on their own counter, and a price below the list is marked for the owner', async () => {
+  const { token } = await newShop();
+  await addProduct(token, { sellingPrice: 80, purchasePrice: 40 });
+  const cashier = await hireCashier(token);
+  const b = bill({ counterCode: 'OWNER' });
+  await sync(cashier, [b]);
+  const [own] = (await call('GET', '/bills', { token })).data.bills;
+  assert.equal(own.counterCode, 'C1');
+  assert.equal(own.priceAlert, true);
+  assert.equal(own.items[0].costPrice, 40);
+  const [theirs] = (await call('GET', '/bills', { token: cashier })).data.bills;
+  assert.equal('costPrice' in theirs.items[0], false);
+  assert.equal('priceAlert' in theirs, false);
+});
+
+test('a bill keeps the purchase price of the day it was made', async () => {
+  const { token, businessId } = await newShop();
+  await addProduct(token, { purchasePrice: 40 });
+  await sync(token, [bill()]);
+  await call('PUT', '/products/p1', { token, body: { purchasePrice: 49 } });
+  assert.equal((await Invoice.findOne({ businessId })).items[0].costPrice, 40);
+});
+
+test('every device gets its own number, once', async () => {
+  const { token } = await newShop();
+  const ask = async (deviceId) => (await call('POST', '/shop/device', { token, body: { deviceId } })).data.deviceNo;
+  const [a, again] = await Promise.all([ask('device-aaaa'), ask('device-aaaa')]);
+  assert.equal(a, again);
+  const b = await ask('device-bbbb');
+  assert.notEqual(a, b);
+  assert.equal(await ask('device-aaaa'), a);
+  assert.equal((await call('POST', '/shop/device', { token, body: {} })).status, 400);
+
+  await sync(token, [bill({ invoiceNumber: 'C1D2-26-0009' })]);
+  const { shop } = (await call('GET', '/shop/profile', { token })).data;
+  assert.equal(shop.invoiceSeqs[2026].C1D2, 9);
+  assert.equal('devices' in shop, false);
+});
+
+test('some items of a bill can come back: money, stock and Udhaar follow, once', async () => {
+  const { token, businessId } = await newShop();
+  await addProduct(token);
+  const b = bill({
+    items: [
+      { productId: 'p1', name: 'Dal', qty: 2, sellingPrice: 50, lineTotal: 100 },
+      { productId: 'manual-1', name: 'Pen', qty: 1, sellingPrice: 20, lineTotal: 20, isManual: true },
+    ],
+    subtotal: 120,
+    billDiscountAmount: 12,
+    grandTotal: 108,
+    payment: { mode: 'udhaar', status: 'credit', cashAmount: 78, udhaarAmount: 30 },
+  });
+  await sync(token, [b]);
+  const back = {
+    returnId: 'ret-1',
+    items: [{ productId: 'p1', sellingPrice: 50, qty: 1 }],
+    at: new Date().toISOString(),
+  };
+  const results = await Promise.all([1, 2].map(() => sync(token, [{ ...b, returns: [back] }])));
+  assert.ok(results.every((r) => r.status === 200), JSON.stringify(results));
+
+  let saved = await Invoice.findOne({ businessId });
+  assert.equal(saved.grandTotal, 63); // 70 less 10%
+  assert.equal(saved.billDiscountAmount, 7);
+  assert.equal(saved.items[0].qty, 1);
+  assert.equal(saved.returns.length, 1);
+  assert.equal(saved.returns[0].refund, 45);
+  assert.deepEqual([saved.payment.udhaarAmount, saved.payment.cashAmount, saved.payment.mode], [0, 63, 'cash']);
+  assert.equal((await Product.findOne({ businessId })).stock, 9);
+  assert.equal((await Customer.findOne({ businessId })).udhaarBalance, 0);
+
+  // More than is left is ignored; then the whole rest comes back
+  await sync(token, [{ ...b, returns: [{ ...back, returnId: 'ret-2', items: [{ productId: 'p9', sellingPrice: 1, qty: 1 }] }] }]);
+  await sync(token, [{ ...b, status: 'returned' }]);
+  saved = await Invoice.findOne({ businessId });
+  assert.equal(saved.status, 'returned');
+  assert.equal(saved.returns.length, 1);
+  assert.equal((await Product.findOne({ businessId })).stock, 10);
+  assert.equal((await Customer.findOne({ businessId })).udhaarBalance, 0);
+});
+
+test('returning items keeps GST, item discounts and weights right', () => {
+  const inclusive = {
+    items: [
+      { productId: 'a', isLoose: true, weightGrams: 1500, sellingPrice: 40, lineTotal: 60, gstPercent: 0 },
+      { productId: 'b', qty: 3, sellingPrice: 105, itemDiscount: 15, lineTotal: 300, gstPercent: 5 },
+    ],
+    subtotal: 375,
+    itemDiscountTotal: 15,
+    billDiscountAmount: 0,
+    gstTotal: 14.29,
+    grandTotal: 360,
+    payment: { mode: 'upi', upiAmount: 360 },
+  };
+  const one = takeItemsOff(inclusive, [
+    { productId: 'a', sellingPrice: 40, weightGrams: 500 },
+    { productId: 'b', sellingPrice: 105, qty: 1 },
+  ]);
+  assert.equal(one.refund, 120);
+  assert.equal(one.back.upi, 120);
+  assert.equal(one.changes.gstTotal, 9.53);
+  assert.equal(one.changes.items[0].weightGrams, 1000);
+  assert.equal(one.changes.itemDiscountTotal, 10);
+
+  const exclusive = {
+    items: [{ productId: 'b', qty: 2, sellingPrice: 100, lineTotal: 210, gstPercent: 5 }],
+    subtotal: 200,
+    gstTotal: 10,
+    grandTotal: 210,
+    payment: { mode: 'udhaar' },
+  };
+  const half = takeItemsOff(exclusive, [{ productId: 'b', sellingPrice: 100, qty: 1 }]);
+  assert.equal(half.refund, 105);
+  assert.equal(half.back.udhaar, 105);
+  assert.equal(half.changes.payment.udhaarAmount, 105);
+  assert.deepEqual(takeItemsOff(exclusive, [{ productId: 'b', sellingPrice: 100, qty: 5 }]), { all: true });
+  assert.equal(takeItemsOff(exclusive, [{ productId: 'x', qty: 5 }]), null);
 });
 
 test('udhaar payments: retry-safe, validated, change and advance', async () => {

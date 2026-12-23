@@ -1,12 +1,12 @@
 import React, { useEffect, useState } from 'react';
 import {
   View,
-  Text,
   FlatList,
   TouchableOpacity,
   StyleSheet,
   ActivityIndicator,
 } from 'react-native';
+import Text from '../components/Text';
 import Sheet from '../components/Sheet';
 import { Button, Chips, Field } from '../components/ui';
 import { SafeAreaView } from 'react-native-safe-area-context';

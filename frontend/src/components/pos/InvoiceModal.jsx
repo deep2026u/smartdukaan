@@ -9,11 +9,12 @@ import {
   RotateCcw,
   FileDown,
   Languages,
+  Undo2,
 } from 'lucide-react';
-import { customerName, formatDateTime, formatINR, buildWhatsAppBillUrl } from '../../utils/formatters';
+import { customerName, formatDateTime, formatINR, buildWhatsAppBillUrl, paymentText, quantityText } from '../../utils/formatters';
 import { tr, useLang } from '../../utils/i18n';
 
-export default function InvoiceModal({ bill, shop, onClose, onNewBill, onReturnBill }) {
+export default function InvoiceModal({ bill, shop, onClose, onNewBill, onReturnBill, onReturnItems }) {
   const appLang = useLang();
   const [chosenLang, setInvoiceLang] = useState(null);
   const invoiceLang = chosenLang || appLang;
@@ -29,7 +30,9 @@ export default function InvoiceModal({ bill, shop, onClose, onNewBill, onReturnB
     const mrpTotal = Number(item.mrp || item.sellingPrice || 0) * qtyEq;
     return sum + Math.max(0, mrpTotal - Number(item.lineTotal || 0));
   }, 0);
-  const halfGst = Math.round(((bill.gstTotal || 0) / 2) * 100) / 100;
+  const sgst = Math.round(((bill.gstTotal || 0) / 2) * 100) / 100;
+  const cgst = Math.round(((bill.gstTotal || 0) - sgst) * 100) / 100; // the two always add up to the GST
+  const gstAdded = bill.gstMode === 'exclusive';
 
   const labels =
     invoiceLang === 'hi'
@@ -42,7 +45,9 @@ export default function InvoiceModal({ bill, shop, onClose, onNewBill, onReturnB
           subtotal: 'उप-योग',
           itemDisc: 'आइटम छूट',
           billDisc: 'बिल छूट',
-          gst: 'अनुमानित GST',
+          gst: gstAdded ? 'GST' : 'GST शामिल',
+          roundOff: 'राउंड ऑफ',
+          returned: 'वापस आया',
           total: 'कुल राशि',
           payMode: 'भुगतान',
           thanks: 'खरीदारी के लिए धन्यवाद! फिर पधारें 🙏',
@@ -56,7 +61,9 @@ export default function InvoiceModal({ bill, shop, onClose, onNewBill, onReturnB
           subtotal: 'Subtotal',
           itemDisc: 'Item Discount',
           billDisc: 'Bill Discount',
-          gst: 'Incl. GST',
+          gst: gstAdded ? 'GST' : 'Incl. GST',
+          roundOff: 'Round off',
+          returned: 'Returned',
           total: 'GRAND TOTAL',
           payMode: 'Payment Mode',
           thanks: 'Thank you for shopping! Visit again 🙏',
@@ -181,11 +188,7 @@ export default function InvoiceModal({ bill, shop, onClose, onNewBill, onReturnB
                       </div>
                     </td>
                     <td className="py-1 text-right whitespace-nowrap">
-                      {item.isLoose
-                        ? item.weightGrams >= 1000
-                          ? `${(item.weightGrams / 1000).toFixed(2)}kg`
-                          : `${item.weightGrams}g`
-                        : `${item.qty} ${item.unit}`}
+                      {quantityText(item)}
                     </td>
                     <td className="py-1 text-right font-semibold whitespace-nowrap">
                       {formatINR(item.lineTotal)}
@@ -219,9 +222,15 @@ export default function InvoiceModal({ bill, shop, onClose, onNewBill, onReturnB
                     <span>{formatINR(bill.gstTotal)}</span>
                   </div>
                   <div className="flex justify-between text-[10px] text-slate-400">
-                    <span>CGST: {formatINR(halfGst)}</span>
-                    <span>SGST: {formatINR(halfGst)}</span>
+                    <span>CGST: {formatINR(cgst)}</span>
+                    <span>SGST: {formatINR(sgst)}</span>
                   </div>
+                </div>
+              )}
+              {Number(bill.roundOff) !== 0 && bill.roundOff != null && (
+                <div className="flex justify-between">
+                  <span>{labels.roundOff}</span>
+                  <span>{formatINR(bill.roundOff)}</span>
                 </div>
               )}
               <div className="flex justify-between text-sm font-bold pt-1.5 border-t border-dashed border-slate-300 dark:border-slate-700">
@@ -237,13 +246,21 @@ export default function InvoiceModal({ bill, shop, onClose, onNewBill, onReturnB
               <div className="flex justify-between text-[11px] text-slate-500 pt-1">
                 <span>{labels.payMode}</span>
                 <span className="uppercase font-semibold">
-                  {bill.payment?.mode === 'udhaar'
-                    ? 'UDHAAR (CREDIT)'
-                    : bill.payment?.mode === 'split'
-                      ? `SPLIT (Cash ${formatINR(bill.payment.cashAmount)} + UPI ${formatINR(bill.payment.upiAmount)})`
-                      : bill.payment?.mode}
+                  {paymentText(bill)}
                 </span>
               </div>
+              {(bill.returns || []).map((r) => (
+                <div key={r.returnId} className="border-t border-dashed border-slate-200 pt-1 text-[11px] dark:border-slate-800">
+                  {r.items.map((i, n) => (
+                    <div key={n} className="flex justify-between">
+                      <span>
+                        {labels.returned}: {i.name}
+                      </span>
+                      <span>{quantityText(i)}</span>
+                    </div>
+                  ))}
+                </div>
+              ))}
               {bill.payment?.cashTendered > bill.grandTotal && (
                 <>
                   <div className="flex justify-between text-[11px] text-slate-500">
@@ -292,6 +309,17 @@ export default function InvoiceModal({ bill, shop, onClose, onNewBill, onReturnB
               PDF
             </button>
           </div>
+
+          {onReturnItems && !isReturned && (
+            <button
+              type="button"
+              onClick={() => onReturnItems(bill)}
+              className="mt-2.5 w-full flex items-center justify-center gap-2 rounded-2xl border border-amber-200 bg-amber-50 py-2.5 text-xs font-bold text-amber-800 hover:bg-amber-100 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-300"
+            >
+              <Undo2 className="h-4 w-4" />
+              {tr('Return some items')}
+            </button>
+          )}
 
           {onReturnBill && !isReturned && (
             <button

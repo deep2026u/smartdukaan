@@ -8,6 +8,7 @@ import {
   shopApi,
 } from './api';
 import { billCounter, counterOf, isOwnerUser } from '../utils/access';
+import { itemQuantity, refundOf, takeItemsOff, udhaarOnBill } from '../utils/billMath';
 import { cleanPhone, generateInvoiceNumber, localDay, round2, round3 } from '../utils/formatters';
 
 export const db = new Dexie('SmartDukaanPOS');
@@ -57,14 +58,8 @@ export const newTxnId = (prefix) =>
 const isClosed = (bill) => bill.status === 'returned' || bill.status === 'cancelled';
 /** True once the server has stored this bill, whatever happened to it on this device since. */
 const isOnServer = (bill) => Boolean(bill.syncedAt || bill._id);
-export const itemQuantity = (item) =>
-  item.isLoose ? Number(item.weightGrams || 0) / 1000 : Number(item.qty || 0);
-export function udhaarOnBill(bill) {
-  if (bill.payment?.mode === 'udhaar') {
-    return Number(bill.payment.udhaarAmount || bill.grandTotal || 0);
-  }
-  return Number(bill.payment?.udhaarAmount || 0);
-}
+/** Items that came back after the bill was uploaded, and that the server has not heard of yet. */
+const unsentReturns = (bill) => (isOnServer(bill) ? (bill.returns || []).slice(bill.returnsSent || 0) : []);
 
 export const DEFAULT_SHOP = {
   id: 'shop-demo-1',
@@ -238,22 +233,47 @@ async function moveLocalStock(items, direction) {
     const prod = await findProduct(item.productId);
     if (!prod) continue;
     const next = Number(prod.stock || 0) + itemQuantity(item) * direction;
-    await db.products.update(prod.id, { stock: Math.max(0, round3(next)) });
+    await db.products.update(prod.id, { stock: round3(next) });
   }
 }
 
-/** Next number in this counter's series, above every number this device or the server has seen. */
+function deviceId() {
+  let id = localStorage.getItem('sd_device_id');
+  if (!id) {
+    id = newTxnId('web');
+    localStorage.setItem('sd_device_id', id);
+  }
+  return id;
+}
+
+/** Gets this browser's own number in the shop, which keeps its bill numbers apart from other devices'. */
+async function ensureDeviceNo(timeout) {
+  if (await db.meta.get('deviceNo')) return;
+  if (!navigator.onLine || !localStorage.getItem('sd_token')) return;
+  const res = await shopApi.registerDevice(deviceId(), timeout).catch(() => null);
+  if (res?.data?.deviceNo) await db.meta.put({ key: 'deviceNo', no: res.data.deviceNo });
+}
+
+/**
+ * Next number in this device's series, above every number this device or the server has seen.
+ * C1D2-26-0001 is counter C1 on device 2; GST allows at most 16 characters. Until the server has
+ * given a device number, the older SD-C1-2026-0001 is used.
+ */
 async function nextInvoiceNumber(counterCode) {
-  const series = String(counterCode).toUpperCase().replace(/[^A-Z0-9]/g, '') || 'C1';
+  const counter = String(counterCode).toUpperCase().replace(/[^A-Z0-9]/g, '') || 'C1';
   const year = new Date().getFullYear();
-  const head = `SD-${series}-${year}-`;
+  const deviceNo = (await db.meta.get('deviceNo'))?.no;
+  const series = deviceNo
+    ? `${(counter === 'OWNER' ? 'OW' : counter).slice(0, 6 - String(deviceNo).length)}D${deviceNo}`
+    : counter;
+  const head = deviceNo ? `${series}-${String(year).slice(2)}-` : `SD-${series}-${year}-`;
   const used = await db.bills.where('invoiceNumber').startsWith(head).keys();
   const shop = await db.shopProfile.get(SHOP_ROW_ID);
   const highest = used.reduce(
     (max, number) => Math.max(max, Number(String(number).slice(head.length)) || 0),
     Number(shop?.invoiceSeqs?.[year]?.[series] || 0)
   );
-  return generateInvoiceNumber(series, highest + 1);
+  return deviceNo ? `${head}${String(highest + 1).padStart(4, '0')}` : generateInvoiceNumber(series, highest + 1);
 }
 
 /** Saves a finished bill on this device, with its stock, customer and Udhaar changes. */
@@ -261,11 +281,18 @@ export async function createLocalBill({ totals, customer, payment, counterCode }
   const createdAt = new Date().toISOString();
   const phone = cleanPhone(customer?.phone);
   const name = String(customer?.name || '').trim();
+  await ensureDeviceNo(3000);
 
   const bill = await db.transaction(
     'rw',
-    [db.bills, db.products, db.shopProfile, db.customers, db.udhaarTransactions],
+    [db.bills, db.products, db.shopProfile, db.customers, db.udhaarTransactions, db.meta],
     async () => {
+      const items = [];
+      for (const { availableStock, ...item } of totals.items) {
+        // Profit must not change when the purchase price does
+        const cost = item.isManual ? 0 : Number((await findProduct(item.productId))?.purchasePrice || 0);
+        items.push(cost > 0 ? { ...item, costPrice: cost } : item);
+      }
       const record = {
         id: newTxnId('bill'),
         clientTxnId: newTxnId('txn'),
@@ -273,11 +300,13 @@ export async function createLocalBill({ totals, customer, payment, counterCode }
         counterCode,
         createdAt,
         customer: { name, phone: phone || String(customer?.phone || '').trim() },
-        items: totals.items,
+        items,
         subtotal: totals.subtotal,
         itemDiscountTotal: totals.itemDiscountTotal,
         billDiscountAmount: totals.billDiscountAmount,
         gstTotal: totals.gstTotal,
+        gstMode: totals.gstMode,
+        roundOff: totals.roundOff,
         grandTotal: totals.grandTotal,
         payment,
         status: 'completed',
@@ -304,6 +333,7 @@ export async function createLocalBill({ totals, customer, payment, counterCode }
             type: 'credit',
             amount: credit,
             mode: 'udhaar',
+            counterCode,
             note: `Bill ${record.invoiceNumber}`,
             createdAt,
           });
@@ -346,6 +376,7 @@ export async function returnOrCancelBill(billId, status = 'returned', reason = '
           type: 'payment',
           amount: credit,
           mode: 'return_reversal',
+          counterCode: bill.counterCode,
           note: `Bill ${bill.invoiceNumber} ${status}`,
           createdAt: returnedAt,
         });
@@ -355,6 +386,76 @@ export async function returnOrCancelBill(billId, status = 'returned', reason = '
   );
   localVersion += 1;
   return updated;
+}
+
+/**
+ * Takes some items back: they leave the bill, go into stock, and their price comes off the Udhaar
+ * first and is then given back. `lines` are { productId, sellingPrice, qty or weightGrams }.
+ * Returns { bill, refund, back }, or null when nothing could be returned.
+ */
+export async function returnBillItems(billId, lines, reason = 'Customer return') {
+  const preview = await db.bills.get(billId);
+  if (!preview || isClosed(preview)) return null;
+  if (takeItemsOff(preview, lines)?.all) {
+    const back = refundOf(preview);
+    const bill = await returnOrCancelBill(billId, 'returned', reason);
+    return bill && { bill, refund: preview.grandTotal, back };
+  }
+  const done = await db.transaction(
+    'rw',
+    [db.bills, db.products, db.customers, db.udhaarTransactions],
+    async () => {
+      const bill = await db.bills.get(billId);
+      const result = isClosed(bill) ? null : takeItemsOff(bill, lines);
+      if (!result || result.all) return null;
+      const at = new Date().toISOString();
+      const entry = {
+        returnId: newTxnId('ret'),
+        items: result.items,
+        refund: result.refund,
+        back: result.back,
+        reason,
+        at,
+      };
+      const updated = {
+        ...bill,
+        ...result.changes,
+        returns: [...(bill.returns || []), entry],
+        syncStatus: 'pending',
+      };
+      await db.bills.put(updated);
+      await moveLocalStock(result.items, 1);
+
+      const credit = result.back.udhaar;
+      const phone = cleanPhone(bill.customer?.phone);
+      const cust = credit > 0 && phone && (await db.customers.where('phone').equals(phone).first());
+      if (cust) {
+        await db.customers.update(cust.id, { udhaarBalance: round2(Number(cust.udhaarBalance || 0) - credit) });
+        const givenTxn = `bill:${bill.clientTxnId}`;
+        const given = isOnServer(bill)
+          ? null
+          : await db.udhaarTransactions.filter((t) => t.clientTxnId === givenTxn && !t._id).first();
+        // Not uploaded yet: the server will only ever see the smaller Udhaar
+        if (given) await db.udhaarTransactions.update(given.id, { amount: round2(given.amount - credit) });
+        else {
+          await db.udhaarTransactions.put({
+            id: newTxnId('udh-ret'),
+            clientTxnId: `return:${bill.clientTxnId}:${entry.returnId}`,
+            customerId: cust.id,
+            type: 'payment',
+            amount: credit,
+            mode: 'return_reversal',
+            counterCode: bill.counterCode,
+            note: `Items returned from bill ${bill.invoiceNumber}`,
+            createdAt: at,
+          });
+        }
+      }
+      return { bill: updated, refund: result.refund, back: result.back };
+    }
+  );
+  localVersion += 1;
+  return done;
 }
 
 /* ------------------------------------------------------------------ */
@@ -423,9 +524,11 @@ async function sendBills(bills) {
       if (syncedIds.has(sent.clientTxnId)) {
         const now = await db.bills.get(sent.id);
         // Returned while this upload was running: the return still has to go out
-        const done = now?.status === sent.status;
+        const sentReturns = (sent.returns || []).length;
+        const done = now?.status === sent.status && (now?.returns || []).length === sentReturns;
         await db.bills.update(sent.id, {
           syncedAt,
+          returnsSent: sentReturns,
           syncError: '',
           ...(done ? { syncStatus: 'synced' } : {}),
         });
@@ -454,7 +557,7 @@ async function runUpload() {
   // Order matters: a new product must exist before its bill, and a bill before its payment
   const steps = [
     ...bills.map((bill) => ({
-      at: isOnServer(bill) ? bill.returnedAt || bill.createdAt : bill.createdAt,
+      at: isOnServer(bill) ? bill.returnedAt || unsentReturns(bill)[0]?.at || bill.createdAt : bill.createdAt,
       bill,
     })),
     ...changes.map((change) => ({ at: change.createdAt, change })),
@@ -547,7 +650,12 @@ async function saveCloudBills(cloudBills) {
     for (const b of cloudBills) {
       const matches = byTxn.get(b.clientTxnId) || [];
       // Returned here, not uploaded yet: keep our version
-      if (matches.some((m) => m.syncStatus === 'pending' && isClosed(m) && !isClosed(b))) continue;
+      if (
+        !isClosed(b) &&
+        matches.some((m) => m.syncStatus === 'pending' && (isClosed(m) || unsentReturns(m).length > 0))
+      ) {
+        continue;
+      }
       const id = matches[0]?.id || b._id;
       if (matches.length > 1) await db.bills.bulkDelete(matches.slice(1).map((m) => m.id));
       await db.bills.put({
@@ -555,6 +663,7 @@ async function saveCloudBills(cloudBills) {
         id,
         createdAt: b.clientCreatedAt || b.createdAt,
         syncStatus: 'synced',
+        returnsSent: (b.returns || []).length,
       });
     }
   });
@@ -611,6 +720,11 @@ async function pendingEffects() {
     const known = isOnServer(bill);
     const sign = !known && !isClosed(bill) ? -1 : known && isClosed(bill) ? 1 : 0;
     txnIds.add(`bill:${bill.clientTxnId}`).add(`return:${bill.clientTxnId}`);
+    for (const r of unsentReturns(bill)) {
+      txnIds.add(`return:${bill.clientTxnId}:${r.returnId}`);
+      for (const item of r.items) if (!item.isManual) add(stock, item.productId, itemQuantity(item));
+      add(udhaar, cleanPhone(bill.customer?.phone), -Number(r.back?.udhaar || 0));
+    }
     if (!sign) continue;
     for (const item of bill.items || []) {
       if (!item.isManual) add(stock, item.productId, sign * itemQuantity(item));
@@ -645,7 +759,7 @@ async function saveCloudProducts(cloud, pending) {
         (pending.stock.get(id) || 0) + (id === p._id ? 0 : pending.stock.get(p._id) || 0);
       // Staff are not sent purchase prices; keep the owner's when both use this device
       const purchasePrice = p.purchasePrice ?? local.get(id)?.purchasePrice;
-      rows.push({ ...p, id, purchasePrice, stock: Math.max(0, round3(Number(p.stock || 0) + delta)) });
+      rows.push({ ...p, id, purchasePrice, stock: round3(Number(p.stock || 0) + delta) });
     }
     const missing = await db.products
       .filter((p) => !cloudIds.has(p.id) && !pending.savedProducts.has(p.id))
@@ -712,6 +826,7 @@ async function runPull() {
   // Someone may sign out, or into another shop, while a slow request is running
   const isCurrent = () => localStorage.getItem('sd_token') === token;
 
+  await ensureDeviceNo();
   await syncPendingBillsToServer().catch(() => {});
 
   let shop = null;

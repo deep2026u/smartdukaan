@@ -16,6 +16,21 @@ const invoiceItemSchema = new mongoose.Schema(
     itemDiscount: { type: Number, default: 0 },
     lineTotal: { type: Number, required: true },
     isManual: { type: Boolean, default: false },
+    // What the shop paid per piece or kg when this was sold. Never sent to staff.
+    costPrice: { type: Number },
+  },
+  { _id: false }
+);
+
+/** Some items of a bill that came back. The bill itself already leaves them out. */
+const itemReturnSchema = new mongoose.Schema(
+  {
+    returnId: { type: String, required: true },
+    items: { type: [mongoose.Schema.Types.Mixed], default: [] },
+    refund: { type: Number, default: 0 },
+    back: { type: mongoose.Schema.Types.Mixed }, // { udhaar, cash, upi, card }
+    reason: { type: String, default: '' },
+    at: { type: Date, default: Date.now },
   },
   { _id: false }
 );
@@ -36,6 +51,9 @@ const invoiceSchema = new mongoose.Schema(
     itemDiscountTotal: { type: Number, default: 0 },
     billDiscountAmount: { type: Number, default: 0 },
     gstTotal: { type: Number, default: 0 },
+    gstMode: { type: String, enum: ['inclusive', 'exclusive'] },
+    // Added to (or taken off) the exact total to reach whole rupees
+    roundOff: { type: Number, default: 0 },
     grandTotal: { type: Number, required: true },
     payment: {
       mode: { type: String, enum: ['cash', 'upi', 'card', 'split', 'udhaar'], default: 'cash' },
@@ -48,6 +66,9 @@ const invoiceSchema = new mongoose.Schema(
       udhaarAmount: { type: Number, default: 0 },
     },
     status: { type: String, enum: ['completed', 'returned', 'cancelled'], default: 'completed' },
+    returns: { type: [itemReturnSchema], default: [] },
+    // Staff sold something below the price in the product list
+    priceAlert: { type: Boolean, default: false },
     returnReason: { type: String, default: '' },
     returnedAt: { type: Date },
     clientCreatedAt: { type: Date },

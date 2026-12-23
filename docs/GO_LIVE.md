@@ -16,9 +16,11 @@
 2. **Super admin:** run `npm run seed:admin` against the production database, once.
 3. **Missing Udhaar:** run `npm run repair:udhaar` in `backend`. It only lists Udhaar bills that never reached the customer's khata. Check the list, then run `npm run repair:udhaar -- --apply` to add them.
 4. **Web app.**
-5. **Mobile app:** `eas build --profile preview` for an APK, or `--profile production` for the Play Store. The version is now 1.5.0. The Play Store also needs a higher `versionCode` for each upload.
+5. **Mobile app:** `eas build --profile preview` for an APK, or `--profile production` for the Play Store. The version is now 1.6.0. It prints bills, which needs a new build; an update over the air is not enough. The Play Store also needs a higher `versionCode` for each upload.
 
 The new backend still accepts mobile app 1.0.0. Mobile app 1.3.0 also works with the old backend: bills, returns, Udhaar, stock, products and staff were tested. The new web app does not, so keep this order.
+
+**Shops registered for GST must turn GST on** in the web app's settings after this update. While it is off, bills carry no GST at all. The dashboard reminds an owner who has a GSTIN but has GST off.
 
 ## Try it for real
 
@@ -27,7 +29,8 @@ On the live system, with a test shop:
 - [ ] Register, set up, add a product, make a bill, and print it **on the real receipt printer**
 - [ ] Scan the UPI QR with a phone and check the payee name
 - [ ] Turn off the internet, make a bill, reload the page, reconnect, and check it uploads
-- [ ] Return a bill; check stock and Udhaar
+- [ ] Return a bill, then only one item of another bill; check stock and Udhaar
+- [ ] Print a bill from the phone
 - [ ] Sign in as a cashier and check that they see only their own counter, and no profit
 - [ ] Install the APK on a real phone; try the camera scanner and an offline bill
 - [ ] Reset an owner's password from Super Admin
@@ -42,20 +45,18 @@ On the live system, with a test shop:
 | --- | --- |
 | No SMS provider | Owners cannot reset their own password; support must do it |
 | No payment gateway | Plan payments are collected and approved by hand |
-| `SD-OWNER-2026-0001` is 18 characters | GST invoice numbers may have at most 16. Have your accountant confirm, then shorten the series for GST-registered shops |
 | Products saved with 12% or 28% GST | These rates ended on 22 September 2025. The app keeps them until you edit the product; ask your accountant for the right rate |
-| The mobile app is in English only | Hindi is in the web app |
 
 **Good to know**
 
-- Returns are for whole bills only.
+- Selling more than the stock shows is allowed, and stock then goes below zero until it is corrected.
 - Receipts are not a complete GST tax invoice for every case, such as inter-state sales. Have an accountant check them.
 - Announcements and support requests are in the web app only, not in the mobile app.
 - Mobile app 1.3.0 and older do not say in advance that a plan has ended. The server still refuses the bills, and they stay on the phone until the shop renews.
 - Sign-in rate limits are kept in memory, so on Vercel each instance counts separately.
 - Vercel does not support the live-update socket. The apps do not need it.
 - On mobile, shop details and the UPI ID can only be viewed; edit them in the web app.
-- Two offline computers signed in to the same counter can produce the same bill number.
+- A device that has never been online with the new version has no device number yet. Until it gets one, it uses the older bill numbers, which two offline computers on one counter could repeat.
 
 ## Look after it
 

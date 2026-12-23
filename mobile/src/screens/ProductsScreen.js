@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
-import { FlatList, Image, RefreshControl, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { FlatList, Image, RefreshControl, StyleSheet, TouchableOpacity, View } from 'react-native';
+import Text from '../components/Text';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { MenuButton } from '../components/AppMenu';
 import { AlertTriangle, Edit3, Layers, Plus, ScanBarcode, Search, Trash2 } from 'lucide-react-native';
@@ -107,7 +108,8 @@ export default function ProductsScreen() {
     if (!form.name.trim()) return Alert.alert('Product Name Needed', 'Enter the name of the product.');
     if (!(amounts.sellingPrice > 0)) return Alert.alert('Selling Price Needed', 'Enter a price more than 0.');
     if (form.stock.trim() === '') return Alert.alert('Stock Needed', 'Enter how much you have now. Enter 0 if none.');
-    if (Object.values(amounts).some((n) => !(n >= 0 && Number.isFinite(n)))) {
+    // Stock may be below zero after selling goods that were not entered yet
+    if (Object.entries(amounts).some(([key, n]) => !Number.isFinite(n) || (n < 0 && key !== 'stock'))) {
       return Alert.alert('Check the Numbers', 'Prices and stock must be numbers, 0 or more.');
     }
 
@@ -303,7 +305,7 @@ export default function ProductsScreen() {
               value={form.purchasePrice}
               onChangeText={(purchasePrice) => patch({ purchasePrice })}
               keyboardType="numeric"
-              placeholder="For correct profit"
+              placeholder="With GST, for correct profit"
             />
           )}
           <Field

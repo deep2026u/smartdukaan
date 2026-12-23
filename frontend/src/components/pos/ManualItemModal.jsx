@@ -236,8 +236,8 @@ export default function ManualItemModal({
                   <input
                     type="number"
                     required
-                    min={0.5}
-                    step="0.5"
+                    min={0}
+                    step="any"
                     value={price}
                     onChange={(e) => setPrice(e.target.value)}
                     placeholder="20"
@@ -309,7 +309,7 @@ export default function ManualItemModal({
                       type="number"
                       required
                       min={1}
-                      step="0.5"
+                      step="any"
                       value={price}
                       onChange={(e) => setPrice(e.target.value)}
                       placeholder="120"
@@ -325,7 +325,7 @@ export default function ManualItemModal({
                         type="number"
                         required
                         min={0.01}
-                        step={weightUnit === 'kg' ? '0.05' : '10'}
+                        step="any"
                         value={weightValue}
                         onChange={(e) => setWeightValue(e.target.value)}
                         className="w-full rounded-l-xl border border-r-0 border-slate-200 bg-slate-50 px-3 py-2.5 text-sm font-bold focus:border-teal-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800"

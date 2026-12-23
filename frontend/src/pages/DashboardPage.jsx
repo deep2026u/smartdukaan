@@ -28,31 +28,20 @@ import {
   payModeLabel,
   periodStart,
 } from '../utils/cash';
+import { billProfit, hasKnownCost, indexProducts } from '../utils/billMath';
 import { counterOf, isOwnerUser, paymentsAtCounter, udhaarCustomerIds, visibleBills } from '../utils/access';
 import { customerName, formatDateTime, formatDay, formatINR, localDay } from '../utils/formatters';
 import { useAutoRefresh } from '../utils/useAutoRefresh';
 import { tr, useLang } from '../utils/i18n';
 import InvoiceModal from '../components/pos/InvoiceModal';
 
-/** Sales less purchase cost. Where the purchase price is unknown, cost is taken as 85% of the price. */
 function estimateProfit(bills, products) {
-  const byId = new Map();
-  for (const p of products) {
-    if (p.id) byId.set(p.id, p);
-    if (p._id) byId.set(p._id, p);
-  }
-  let profit = 0;
-  let missingCost = 0;
-  for (const bill of bills) {
-    profit -= Number(bill.billDiscountAmount || 0);
-    for (const item of bill.items || []) {
-      const cost = Number(byId.get(item.productId)?.purchasePrice || 0);
-      if (!cost) missingCost += 1;
-      const qty = item.isLoose ? (item.weightGrams || 0) / 1000 : item.qty || 0;
-      profit += (item.lineTotal || 0) - (cost || Number(item.sellingPrice || 0) * 0.85) * qty;
-    }
-  }
-  return { profit: Math.round(profit), missingCost };
+  const byId = indexProducts(products);
+  const missing = (bill) => bill.items?.filter((item) => !item.isManual && !hasKnownCost(item, byId)).length || 0;
+  return {
+    profit: Math.round(bills.reduce((sum, bill) => sum + billProfit(bill, byId), 0)),
+    missingCost: bills.reduce((sum, bill) => sum + missing(bill), 0),
+  };
 }
 
 /** Every bill and Udhaar payment that brought in money this way, newest first. */
@@ -475,6 +464,15 @@ export default function DashboardPage() {
           </p>
         )}
       </div>
+
+      {isOwner && shop?.gstin && !shop.gstEnabled && (
+        <Link
+          to="/settings?tab=gst"
+          className="block rounded-2xl border border-amber-200 bg-amber-50 p-4 text-sm font-semibold text-amber-900 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-300"
+        >
+          {tr('Your shop has a GST number, but GST on bills is off. Tap to turn it on in Settings → GST.')}
+        </Link>
+      )}
 
       {alerts.length > 0 && (
         <div className="space-y-2">

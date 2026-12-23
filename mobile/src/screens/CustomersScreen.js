@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
-import { FlatList, RefreshControl, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { FlatList, RefreshControl, StyleSheet, TouchableOpacity, View } from 'react-native';
+import Text from '../components/Text';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { MenuButton } from '../components/AppMenu';
 import { History, IndianRupee, MessageCircle, Plus } from 'lucide-react-native';

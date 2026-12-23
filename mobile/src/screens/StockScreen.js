@@ -1,7 +1,6 @@
 import React, { useCallback, useState } from 'react';
 import {
   View,
-  Text,
   TouchableOpacity,
   ScrollView,
   StyleSheet,
@@ -9,6 +8,7 @@ import {
   Keyboard,
   ActivityIndicator,
 } from 'react-native';
+import Text from '../components/Text';
 import Sheet from '../components/Sheet';
 import TextInput from '../components/TextInput';
 import { Button, Field } from '../components/ui';

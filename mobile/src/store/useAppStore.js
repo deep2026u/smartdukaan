@@ -6,6 +6,7 @@ import * as sync from '../services/sync';
 import { counterOf, isOwnerUser, visibleBills } from '../utils/access';
 import { DEFAULT_SHOP } from '../utils/demoData';
 import { Alert } from '../utils/dialogs';
+import { loadLang } from '../utils/i18n';
 import { cleanPhone, toNumber } from '../utils/formatters';
 import { barcodeVariants } from '../utils/products';
 
@@ -48,6 +49,7 @@ export const useAppStore = create((set, get) => ({
       await get().logout(); // unsynced work stays on the phone for the next sign-in
       Alert.alert('Signed out', message);
     });
+    await loadLang();
     try {
       await get().reloadFromSqlite();
       set({ user: await sync.signedInUser() });
@@ -254,6 +256,13 @@ export const useAppStore = create((set, get) => ({
     const updated = await sync.saveBillReturn(bill.clientTxnId, reason);
     get().finishChange();
     return updated;
+  },
+
+  /** Takes back some items. Returns { refund, back }, or null when nothing could be returned. */
+  async returnItems(bill, lines, reason = 'Customer return') {
+    const done = await sync.saveItemReturn(bill.clientTxnId, lines, reason);
+    get().finishChange();
+    return done;
   },
 
   async collectUdhaar({ customer, receivedAmount, mode, overpayAction }) {

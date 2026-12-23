@@ -1,11 +1,15 @@
-import React from 'react';
-import { StyleSheet, Text, View } from 'react-native';
-import { MessageCircle, RotateCcw } from 'lucide-react-native';
+import React, { useState } from 'react';
+import { StyleSheet, View } from 'react-native';
+import Text from './Text';
+import { MessageCircle, Printer, RotateCcw } from 'lucide-react-native';
+import ReturnItemsSheet from './ReturnItemsSheet';
 import Sheet from './Sheet';
 import { Button } from './ui';
 import { useAppStore } from '../store/useAppStore';
 import { isLiveBill, paidOnBill, payModeLabel } from '../utils/cash';
 import { Alert, openLink } from '../utils/dialogs';
+import { nameIn, useLang } from '../utils/i18n';
+import { printBill } from '../utils/receipt';
 import {
   buildWhatsAppBillUrl,
   customerName,
@@ -30,6 +34,9 @@ export default function BillSheet({ bill: opened, onClose }) {
   const shop = useAppStore((s) => s.shop);
   const user = useAppStore((s) => s.user);
   const returnBill = useAppStore((s) => s.returnBill);
+  const returnItems = useAppStore((s) => s.returnItems);
+  const lang = useLang((s) => s.lang);
+  const [choosing, setChoosing] = useState(false);
   // The stored copy changes when the bill is uploaded or returned while this is open
   const stored = useAppStore((s) =>
     opened ? s.bills.find((b) => b.clientTxnId === opened.clientTxnId) : undefined
@@ -64,6 +71,20 @@ export default function BillSheet({ bill: opened, onClose }) {
     );
   }
 
+  async function handleReturnItems(lines) {
+    try {
+      const done = await returnItems(bill, lines);
+      setChoosing(false);
+      if (done) Alert.alert('Items Returned', `Give back ${formatINR(done.refund - (done.back.udhaar || 0))}. Taken off Udhaar: ${formatINR(done.back.udhaar || 0)}.`);
+      else Alert.alert('Bill Not Returned', 'This bill was changed on another device. Open it again.');
+    } catch (err) {
+      Alert.alert('Bill Not Returned', `Nothing was changed. Please try again. (${err.message})`);
+    }
+  }
+
+  // One window at a time: iPhones cannot show one above another
+  if (choosing) return <ReturnItemsSheet bill={bill} onClose={() => setChoosing(false)} onConfirm={handleReturnItems} />;
+
   return (
     <Sheet
       visible
@@ -71,10 +92,20 @@ export default function BillSheet({ bill: opened, onClose }) {
       subtitle={formatDateTime(bill.createdAt)}
       onClose={onClose}
       footer={
-        <View style={{ flexDirection: 'row', gap: 10 }}>
+        <View style={{ gap: 10 }}>
           {live && canReturn && (
-            <Button title="Return" icon={RotateCcw} color="#dc2626" onPress={confirmReturn} />
+            <View style={{ flexDirection: 'row', gap: 10 }}>
+              <Button title="Return Items" color="#b45309" style={{ flex: 1 }} onPress={() => setChoosing(true)} />
+              <Button title="Return Bill" icon={RotateCcw} color="#dc2626" style={{ flex: 1 }} onPress={confirmReturn} />
+            </View>
           )}
+          <View style={{ flexDirection: 'row', gap: 10 }}>
+          <Button
+            title="Print"
+            icon={Printer}
+            color="#334155"
+            onPress={() => printBill(bill, shop, lang).catch((err) => Alert.alert('Could Not Print', String(err.message)))}
+          />
           <Button
             title="Send on WhatsApp"
             icon={MessageCircle}
@@ -82,6 +113,7 @@ export default function BillSheet({ bill: opened, onClose }) {
             style={{ flex: 1 }}
             onPress={() => openLink(buildWhatsAppBillUrl(bill, shop))}
           />
+          </View>
         </View>
       }
     >
@@ -97,7 +129,7 @@ export default function BillSheet({ bill: opened, onClose }) {
         {(bill.items || []).map((item, i) => (
           <View key={item.lineId || i} style={styles.line}>
             <View style={{ flex: 1 }}>
-              <Text style={styles.item}>{item.name}</Text>
+              <Text raw style={styles.item}>{nameIn(lang, item)}</Text>
               <Text style={styles.qty}>
                 {quantityText(item)} × {formatINR(item.sellingPrice)}
                 {item.isLoose ? '/kg' : ''}
@@ -109,6 +141,7 @@ export default function BillSheet({ bill: opened, onClose }) {
       </View>
       {bill.billDiscountAmount > 0 && <Line label="Discount" value={`-${formatINR(bill.billDiscountAmount)}`} />}
       {bill.gstTotal > 0 && <Line label="GST" value={formatINR(bill.gstTotal)} />}
+      {Number(bill.roundOff) ? <Line label="Round off" value={formatINR(bill.roundOff)} /> : null}
       <Line strong label="Total" value={formatINR(bill.grandTotal)} />
       {paid.map((way) => (
         <Line
@@ -120,6 +153,15 @@ export default function BillSheet({ bill: opened, onClose }) {
       ))}
       {paid.length === 0 && <Line label="Paid by" value={payModeLabel(bill.payment?.mode)} />}
       {change > 0 && <Line label="Change given back" value={formatINR(change)} />}
+      {(bill.returns || []).map((r) => (
+        <View key={r.returnId} style={[styles.box, { backgroundColor: '#fef2f2' }]}>
+          <Line label="Items returned" value={formatINR(r.refund)} color="#b91c1c" />
+          <Text raw style={styles.qty}>
+            {r.items.map((i) => `${nameIn(lang, i)} (${quantityText(i)})`).join(', ')} • {formatDateTime(r.at)}
+          </Text>
+        </View>
+      ))}
+      {bill.priceAlert && user?.role === 'owner' ? <Text style={styles.problem}>Sold below your price</Text> : null}
     </Sheet>
   );
 }

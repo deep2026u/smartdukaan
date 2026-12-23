@@ -1,7 +1,10 @@
 import React, { createContext, useContext } from 'react';
-import { Modal, Pressable, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { Modal, Pressable, ScrollView, StyleSheet, TouchableOpacity, View } from 'react-native';
+import Text from './Text';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { ExternalLink, LogOut, Menu, X } from 'lucide-react-native';
+import { ExternalLink, Languages, LogOut, Menu, X } from 'lucide-react-native';
+
+import { setLang, useLang } from '../utils/i18n';
 
 const MenuContext = createContext(() => {});
 /** Gives every screen below it the function that opens the menu. */
@@ -20,6 +23,7 @@ export function MenuButton() {
 /** The panel that lists all pages. `groups` are { title, items: [{ name, label, hint, icon, onPress, external }] }. */
 export default function AppMenu({ visible, title, subtitle, groups, current, onClose, onSignOut }) {
   const { top, bottom } = useSafeAreaInsets();
+  const lang = useLang((s) => s.lang);
   return (
     <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
       <View style={styles.wrap}>
@@ -61,6 +65,15 @@ export default function AppMenu({ visible, title, subtitle, groups, current, onC
             ))}
           </ScrollView>
 
+          <TouchableOpacity
+            onPress={() => setLang(lang === 'hi' ? 'en' : 'hi')}
+            style={styles.signOut}
+            accessibilityRole="button"
+            accessibilityLabel="Change language"
+          >
+            <Languages color="#6ee7b7" size={20} />
+            <Text raw style={styles.itemText}>{lang === 'hi' ? 'English' : 'हिन्दी'}</Text>
+          </TouchableOpacity>
           <TouchableOpacity onPress={onSignOut} style={styles.signOut} accessibilityRole="button" accessibilityLabel="Sign out">
             <LogOut color="#fecaca" size={20} />
             <Text style={[styles.itemText, { color: '#fecaca' }]}>Sign Out</Text>

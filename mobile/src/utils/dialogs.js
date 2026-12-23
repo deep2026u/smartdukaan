@@ -1,7 +1,8 @@
 import { Alert as NativeAlert, Linking, Platform } from 'react-native';
+import { t } from './i18n';
 
 /** React Native's Alert, which does nothing in a browser, made to work there too. */
-export const Alert =
+const AnyAlert =
   Platform.OS === 'web'
     ? {
         alert(title, message = '', buttons = []) {
@@ -17,6 +18,12 @@ export const Alert =
         },
       }
     : NativeAlert;
+
+/** Alert in the chosen language. */
+export const Alert = {
+  alert: (title, message, buttons, options) =>
+    AnyAlert.alert(t(title), t(message), buttons?.map((b) => ({ ...b, text: t(b.text) })), options),
+};
 
 /** Opens WhatsApp or a web link, and says so when the phone cannot. */
 export async function openLink(url) {

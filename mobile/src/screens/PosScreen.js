@@ -1,7 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   View,
-  Text,
   TouchableOpacity,
   FlatList,
   ScrollView,
@@ -10,6 +9,9 @@ import {
   KeyboardAvoidingView,
   StyleSheet,
 } from 'react-native';
+import Text from '../components/Text';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import QtyInput from '../components/QtyInput';
 import ScannerModal from '../components/ScannerModal';
 import Sheet from '../components/Sheet';
 import TextInput from '../components/TextInput';
@@ -27,9 +29,13 @@ import {
   X,
   CheckCircle2,
   MessageCircle,
+  Printer,
   ShoppingBag,
 } from 'lucide-react-native';
 import { useAppStore } from '../store/useAppStore';
+import { computeCartTotals, gramsForAmount, itemQuantity } from '../utils/billMath';
+import { nameIn, useLang } from '../utils/i18n';
+import { printBill } from '../utils/receipt';
 import { formatPlanDate, planState } from '../utils/plan';
 import { PRODUCT_CATEGORIES } from '../utils/demoData';
 import { Alert, openLink } from '../utils/dialogs';
@@ -66,16 +72,22 @@ export default function PosScreen() {
   const canBill = isOwner || user?.permissions?.canBill !== false;
   const plan = planState(shop);
   const planNotice = plan && (isOwner || plan === 'ended') ? PLAN_NOTICE[plan](shop, isOwner) : '';
+  const lang = useLang((s) => s.lang);
   const saving = useRef(false); // blocks a second tap before React re-renders
 
   const [search, setSearch] = useState('');
   const [category, setCategory] = useState('all');
   const [cart, setCart] = useState([]);
+  const [cartLoaded, setCartLoaded] = useState(false);
+  const [discount, setDiscount] = useState('');
+  const [discountType, setDiscountType] = useState('flat'); // 'flat' | 'percent'
 
   // Modals
   const [scannerOpen, setScannerOpen] = useState(false);
   const [looseModalProd, setLooseModalProd] = useState(null);
   const [looseGrams, setLooseGrams] = useState('500');
+  const [looseBy, setLooseBy] = useState('weight'); // 'weight' | 'amount'
+  const [looseAmount, setLooseAmount] = useState('');
 
   const [manualOpen, setManualOpen] = useState(false);
   const [manualName, setManualName] = useState('');
@@ -88,6 +100,8 @@ export default function PosScreen() {
   const [payMode, setPayMode] = useState('cash'); // 'cash' | 'upi' | 'udhaar'
   const [cashTendered, setCashTendered] = useState('');
   const [upiConfirmed, setUpiConfirmed] = useState(false);
+  const [paidNow, setPaidNow] = useState(''); // part paid at once on an Udhaar bill
+  const [paidNowBy, setPaidNowBy] = useState('cash');
   const [custName, setCustName] = useState('');
   const [custPhone, setCustPhone] = useState('');
   const [completedBill, setCompletedBill] = useState(null);
@@ -99,6 +113,7 @@ export default function PosScreen() {
       if (!q) return true;
       return (
         p.name.toLowerCase().includes(q) ||
+        (p.nameHi && p.nameHi.toLowerCase().includes(q)) ||
         (p.sku && p.sku.toLowerCase().includes(q)) ||
         (p.barcode && p.barcode.toLowerCase().includes(q))
       );
@@ -128,122 +143,119 @@ export default function PosScreen() {
     return products.filter((p) => p.name.toLowerCase().includes(q) || p.barcode?.includes(q)).slice(0, 3);
   }, [manualName, products]);
 
-  const totals = useMemo(() => {
-    let subtotal = 0;
-    let gstTotal = 0;
-    const isExclusive = shop?.gstMode === 'exclusive';
-    const computed = cart.map((item) => {
-      const gross = item.isLoose
-        ? (item.weightGrams / 1000) * item.sellingPrice
-        : item.qty * item.sellingPrice;
-      const net = Math.round(gross * 100) / 100;
-      const gst =
-        item.gstPercent > 0
-          ? isExclusive
-            ? (net * item.gstPercent) / 100
-            : (net * item.gstPercent) / (100 + item.gstPercent)
-          : 0;
-      const lineTotal = isExclusive ? Math.round((net + gst) * 100) / 100 : net;
-      subtotal += net;
-      gstTotal += gst;
-      return { ...item, lineTotal };
-    });
-    const grandTotal = isExclusive
-      ? Math.round((subtotal + gstTotal) * 100) / 100
-      : Math.round(subtotal * 100) / 100;
-    return {
-      items: computed,
-      subtotal: Math.round(subtotal * 100) / 100,
-      gstTotal: Math.round(gstTotal * 100) / 100,
-      grandTotal,
+  const totals = useMemo(
+    () =>
+      computeCartTotals(
+        { items: cart, billDiscountType: discountType, billDiscountValue: Math.max(0, toNumber(discount) || 0) },
+        shop
+      ),
+    [cart, discount, discountType, shop]
+  );
+  const paidNowNum = Math.max(0, round2(toNumber(paidNow) || 0));
+  const restOnUdhaar = Math.max(0, round2(totals.grandTotal - paidNowNum));
+  const upiAmount = payMode === 'udhaar' ? paidNowNum : totals.grandTotal;
+
+  // The bill being made survives the app being closed, for a day and only for the same person
+  const cartKey = `sd_mob_cart:${user?.id || user?._id || ''}`;
+  useEffect(() => {
+    let current = true;
+    AsyncStorage.getItem(cartKey)
+      .then((text) => {
+        const saved = text ? JSON.parse(text) : null;
+        if (!current || !saved || Date.now() - saved.at > 24 * 60 * 60 * 1000) return;
+        // Something tapped before this was read goes after the saved items
+        setCart((now) => [...saved.cart, ...now]);
+        setDiscount(saved.discount || '');
+        setDiscountType(saved.discountType || 'flat');
+        setCustName(saved.custName || '');
+        setCustPhone(saved.custPhone || '');
+      })
+      .catch(() => {})
+      .finally(() => current && setCartLoaded(true));
+    return () => {
+      current = false;
     };
-  }, [cart, shop?.gstMode]);
+  }, [cartKey]);
+  useEffect(() => {
+    if (!cartLoaded) return;
+    const save = cart.length
+      ? AsyncStorage.setItem(cartKey, JSON.stringify({ at: Date.now(), cart, discount, discountType, custName, custPhone }))
+      : AsyncStorage.removeItem(cartKey);
+    save.catch(() => {});
+  }, [cartLoaded, cartKey, cart, discount, discountType, custName, custPhone]);
 
   // A UPI payment confirmed for one amount says nothing about another
-  useEffect(() => setUpiConfirmed(false), [totals.grandTotal]);
+  useEffect(() => setUpiConfirmed(false), [upiAmount, payMode, paidNowBy]);
 
-  function addPacked(p) {
-    const avail = Number(p.stock || 0);
-    if (avail <= 0) {
-      Alert.alert('Out of Stock', `${p.name} has 0 stock left.`);
-      return;
-    }
-    const existing = cart.find((i) => i.productId === p.id && !i.isLoose);
-    if (existing && existing.qty >= avail) {
-      Alert.alert('Stock Limit', `Only ${avail} ${p.unit || 'pcs'} of ${p.name} in stock.`);
-      return;
-    }
+  /** Says when more is being sold than the stock shows. The sale goes on: the goods are on the counter. */
+  function stockProblem(item) {
+    if (item.isManual) return '';
+    const prod = products.find((p) => p.id === item.productId || p._id === item.productId);
+    if (!prod) return '';
+    const avail = Number(prod.stock || 0);
+    const inBill = cart
+      .filter((i) => i.productId === item.productId)
+      .reduce((sum, i) => sum + itemQuantity(i), 0);
+    return inBill > avail
+      ? `Stock shows only ${Math.max(0, avail)} ${item.isLoose ? 'kg' : item.unit || 'pcs'}. Correct the stock later.`
+      : '';
+  }
+
+  const changeLine = (lineId, changes) =>
+    setCart((prev) => prev.map((i) => (i.lineId === lineId ? { ...i, ...changes } : i)));
+
+  function addToCart(p, grams = 0) {
     setCart((prev) => {
-      const idx = prev.findIndex((i) => i.productId === p.id && !i.isLoose);
-      if (idx >= 0) {
-        return prev.map((i, k) => (k === idx ? { ...i, qty: i.qty + 1 } : i));
+      const isLoose = grams > 0;
+      const same = prev.find((i) => i.productId === p.id && i.isLoose === isLoose);
+      if (same) {
+        const more = isLoose ? { weightGrams: round2(same.weightGrams + grams) } : { qty: same.qty + 1 };
+        return prev.map((i) => (i === same ? { ...i, ...more } : i));
       }
       return [
         ...prev,
         {
-          lineId: `${p.id}-${Date.now()}`,
+          lineId: `${p.id}${isLoose ? '-loose' : ''}-${Date.now()}`,
           productId: p.id,
           name: p.name,
-          unit: p.unit || 'packet',
-          isLoose: false,
+          nameHi: p.nameHi || '',
+          unit: isLoose ? 'kg' : p.unit || 'packet',
+          isLoose,
           qty: 1,
-          weightGrams: 0,
+          weightGrams: grams,
           sellingPrice: Number(p.sellingPrice),
+          mrp: Number(p.mrp || 0),
+          hsnCode: p.hsnCode || '',
           gstPercent: Number(p.gstPercent || 0),
-          emoji: p.emoji || '📦',
+          emoji: p.emoji || (isLoose ? '⚖️' : '📦'),
         },
       ];
     });
   }
 
-  /** Returns false when it was not added, so the window stays open. */
-  function addLoose(p, grams) {
-    const availKg = Number(p.stock || 0);
-    const g = toNumber(grams);
-    if (!(g > 0)) {
-      Alert.alert('Enter the Weight', 'Type the weight in grams, such as 500.');
-      return false;
+  // "₹20 ki cheeni": the weight follows from the money
+  const looseWeight =
+    looseBy === 'amount'
+      ? gramsForAmount(toNumber(looseAmount) || 0, looseModalProd?.sellingPrice)
+      : round2(toNumber(looseGrams) || 0);
+
+  function handleAddLoose() {
+    if (!(looseWeight > 0)) {
+      if (looseBy === 'amount') Alert.alert('Enter the Amount', 'Type the money in rupees, such as 20.');
+      else Alert.alert('Enter the Weight', 'Type the weight in grams, such as 500.');
+      return;
     }
-    const existing = cart.find((i) => i.productId === p.id && i.isLoose);
-    const nextGrams = (existing ? existing.weightGrams : 0) + g;
-    if (availKg <= 0 || nextGrams / 1000 > availKg) {
-      Alert.alert('Stock Limit', `Only ${availKg} kg of ${p.name} available in stock.`);
-      return false;
-    }
-    setCart((prev) => {
-      const idx = prev.findIndex((i) => i.productId === p.id && i.isLoose);
-      if (idx >= 0) {
-        return prev.map((i, k) => (k === idx ? { ...i, weightGrams: i.weightGrams + g } : i));
-      }
-      return [
-        ...prev,
-        {
-          lineId: `${p.id}-loose-${Date.now()}`,
-          productId: p.id,
-          name: p.name,
-          unit: 'kg',
-          isLoose: true,
-          qty: 1,
-          weightGrams: g,
-          sellingPrice: Number(p.sellingPrice),
-          gstPercent: Number(p.gstPercent || 0),
-          emoji: p.emoji || '⚖️',
-        },
-      ];
-    });
-    return true;
+    addToCart(looseModalProd, looseWeight);
+    setLooseModalProd(null);
   }
 
   function handleProductPress(p) {
-    if (Number(p.stock || 0) <= 0) {
-      Alert.alert('Out of Stock', `${p.name} is out of stock.`);
-      return;
-    }
     if (p.isLoose) {
       setLooseGrams('500');
+      setLooseAmount('');
       setLooseModalProd(p);
     } else {
-      addPacked(p);
+      addToCart(p);
     }
   }
 
@@ -309,7 +321,11 @@ export default function PosScreen() {
       );
       return;
     }
-    if (payMode === 'upi' && !upiConfirmed) {
+    if (payMode === 'udhaar' && restOnUdhaar <= 0) {
+      Alert.alert('Nothing Left for Udhaar', 'This pays the whole bill. Choose Cash or UPI instead.');
+      return;
+    }
+    if ((payMode === 'upi' || (payMode === 'udhaar' && paidNowNum > 0 && paidNowBy === 'upi')) && !upiConfirmed) {
       Alert.alert('Confirm UPI', 'Please tap "Confirm UPI Payment Received" first.');
       return;
     }
@@ -339,9 +355,9 @@ export default function PosScreen() {
           : {
               mode: 'udhaar',
               status: 'credit',
-              cashAmount: 0,
-              upiAmount: 0,
-              udhaarAmount: totals.grandTotal,
+              cashAmount: paidNowBy === 'cash' ? paidNowNum : 0,
+              upiAmount: paidNowBy === 'upi' ? paidNowNum : 0,
+              udhaarAmount: restOnUdhaar,
             };
 
     saving.current = true;
@@ -353,12 +369,9 @@ export default function PosScreen() {
         return;
       }
       bill = await createBill({
-        items: totals.items,
+        totals,
         customer: { name: custName.trim(), phone: custPhone.trim() },
         payment,
-        subtotal: totals.subtotal,
-        gstTotal: totals.gstTotal,
-        grandTotal: totals.grandTotal,
       });
     } catch (err) {
       Alert.alert('Bill Not Saved', `Nothing was recorded. Please try again. (${err.message})`);
@@ -371,6 +384,10 @@ export default function PosScreen() {
     setCustName('');
     setCustPhone('');
     setCashTendered('');
+    setDiscount('');
+    setDiscountType('flat');
+    setPaidNow('');
+    setPaidNowBy('cash');
     setPayMode('cash');
     setSearch('');
     setUpiConfirmed(false);
@@ -379,7 +396,7 @@ export default function PosScreen() {
   }
 
   const shopUpiId = String(shop?.upiId || '').trim();
-  const upiUri = `upi://pay?pa=${encodeURIComponent(shopUpiId)}&pn=${encodeURIComponent(shop?.name || 'SmartDukaan')}&am=${totals.grandTotal.toFixed(2)}&cu=INR`;
+  const upiUri = `upi://pay?pa=${encodeURIComponent(shopUpiId)}&pn=${encodeURIComponent(shop?.name || 'SmartDukaan')}&am=${upiAmount.toFixed(2)}&cu=INR`;
 
   return (
     <SafeAreaView style={styles.safe} edges={['top']}>
@@ -452,6 +469,7 @@ export default function PosScreen() {
         renderItem={({ item }) => {
           if (item === BLANK) return <View style={[styles.prodCard, { opacity: 0 }]} />;
           const inCart = cart.find((c) => c.productId === item.id);
+          const noStock = Number(item.stock || 0) <= 0;
           return (
             <TouchableOpacity
               activeOpacity={0.85}
@@ -474,12 +492,12 @@ export default function PosScreen() {
                 ) : (
                   <Text style={styles.emoji}>{item.emoji || '📦'}</Text>
                 )}
-                <Text style={styles.stockText}>
+                <Text style={[styles.stockText, noStock && { color: '#b91c1c', backgroundColor: '#fee2e2' }]}>
                   {item.stock} {item.unit}
                 </Text>
               </View>
-              <Text numberOfLines={2} style={styles.prodName}>
-                {item.name}
+              <Text raw numberOfLines={2} style={styles.prodName}>
+                {nameIn(lang, item)}
               </Text>
               <View style={styles.prodBottom}>
                 <Text style={styles.prodPrice}>
@@ -522,34 +540,65 @@ export default function PosScreen() {
 
       <Sheet
         visible={Boolean(looseModalProd)}
-        title={`${looseModalProd?.emoji || ''} ${looseModalProd?.name || ''}`}
+        title={`${looseModalProd?.emoji || ''} ${nameIn(lang, looseModalProd)}`}
         subtitle={`${formatINR(looseModalProd?.sellingPrice)} per kg • ${looseModalProd?.stock} kg in stock`}
         onClose={() => setLooseModalProd(null)}
         footer={
           <Button
-            title={`Add ${formatINR(round2(((toNumber(looseGrams) || 0) / 1000) * (looseModalProd?.sellingPrice || 0)))}`}
-            onPress={() => {
-              if (addLoose(looseModalProd, looseGrams)) setLooseModalProd(null);
-            }}
+            title={`Add ${formatINR(round2((looseWeight / 1000) * (looseModalProd?.sellingPrice || 0)))}`}
+            onPress={handleAddLoose}
           />
         }
       >
         <Chips
-          options={[100, 250, 500, 1000, 2000].map((g) => ({
-            id: g,
-            label: g >= 1000 ? `${g / 1000} kg` : `${g} g`,
-          }))}
-          value={toNumber(looseGrams)}
-          onChange={(g) => setLooseGrams(String(g))}
+          options={[
+            { id: 'weight', label: 'By weight' },
+            { id: 'amount', label: 'By money (₹)' },
+          ]}
+          value={looseBy}
+          onChange={setLooseBy}
         />
-        <Field
-          label="Weight in grams"
-          value={looseGrams}
-          onChangeText={setLooseGrams}
-          keyboardType="numeric"
-          selectTextOnFocus
-          placeholder="Grams"
-        />
+        {looseBy === 'amount' ? (
+          <>
+            <Chips
+              options={[10, 20, 50, 100].map((n) => ({ id: n, label: `₹${n}` }))}
+              value={toNumber(looseAmount)}
+              onChange={(n) => setLooseAmount(String(n))}
+            />
+            <Field
+              label="Money in rupees"
+              value={looseAmount}
+              onChangeText={setLooseAmount}
+              keyboardType="numeric"
+              selectTextOnFocus
+              placeholder="20"
+            />
+            {looseWeight > 0 && (
+              <Text style={{ fontSize: 16, fontWeight: '800', color: '#0f766e' }}>
+                Weigh {quantityText({ isLoose: true, weightGrams: looseWeight })}
+              </Text>
+            )}
+          </>
+        ) : (
+          <>
+            <Chips
+              options={[50, 100, 250, 500, 1000, 2000].map((g) => ({
+                id: g,
+                label: g >= 1000 ? `${g / 1000} kg` : `${g} g`,
+              }))}
+              value={toNumber(looseGrams)}
+              onChange={(g) => setLooseGrams(String(g))}
+            />
+            <Field
+              label="Weight in grams"
+              value={looseGrams}
+              onChangeText={setLooseGrams}
+              keyboardType="numeric"
+              selectTextOnFocus
+              placeholder="Grams"
+            />
+          </>
+        )}
       </Sheet>
 
       <Sheet
@@ -651,51 +700,51 @@ export default function PosScreen() {
               {totals.items.map((item) => (
                 <View key={item.lineId} style={styles.cartRow}>
                   <View style={{ flex: 1 }}>
-                    <Text style={{ fontWeight: '700', color: '#0f172a' }}>
-                      {item.emoji} {item.name}
+                    <Text raw style={{ fontWeight: '700', color: '#0f172a' }}>
+                      {item.emoji} {nameIn(lang, item)}
                     </Text>
                     <Text style={{ fontSize: 12, color: '#64748b' }}>
                       {quantityText(item)} × {formatINR(item.sellingPrice)}
                     </Text>
+                    {stockProblem(item) ? (
+                      <Text style={{ fontSize: 12, fontWeight: '700', color: '#b45309' }}>{stockProblem(item)}</Text>
+                    ) : null}
                   </View>
                   <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
-                    {!item.isLoose && (
-                      <View style={styles.qtyBox}>
+                    <View style={styles.qtyBox}>
+                      {!item.isLoose && (
                         <TouchableOpacity
+                          hitSlop={8}
+                          accessibilityLabel="Less"
                           onPress={() =>
-                            setCart((prev) =>
-                              prev
-                                .map((i) => (i.lineId === item.lineId ? { ...i, qty: i.qty - 1 } : i))
-                                .filter((i) => i.qty > 0),
-                            )
+                            item.qty > 1
+                              ? changeLine(item.lineId, { qty: item.qty - 1 })
+                              : setCart((prev) => prev.filter((i) => i.lineId !== item.lineId))
                           }
                         >
-                          <Minus color="#334155" size={14} />
+                          <Minus color="#334155" size={16} />
                         </TouchableOpacity>
-                        <Text style={{ fontWeight: '700', paddingHorizontal: 8 }}>{item.qty}</Text>
+                      )}
+                      <QtyInput
+                        item={item}
+                        onChange={(n) => changeLine(item.lineId, item.isLoose ? { weightGrams: n } : { qty: n })}
+                      />
+                      {item.isLoose ? (
+                        <Text raw style={{ fontSize: 12, color: '#475569' }}>g</Text>
+                      ) : (
                         <TouchableOpacity
-                          onPress={() => {
-                            if (!item.isManual) {
-                              const prod = products.find(
-                                (p) => p.id === item.productId || p._id === item.productId,
-                              );
-                              const avail = prod ? Number(prod.stock || 0) : Infinity;
-                              if (item.qty >= avail) {
-                                Alert.alert('Stock Limit', `Only ${avail} ${item.unit || 'pcs'} in stock.`);
-                                return;
-                              }
-                            }
-                            setCart((prev) =>
-                              prev.map((i) => (i.lineId === item.lineId ? { ...i, qty: i.qty + 1 } : i)),
-                            );
-                          }}
+                          hitSlop={8}
+                          accessibilityLabel="More"
+                          onPress={() => changeLine(item.lineId, { qty: item.qty + 1 })}
                         >
-                          <Plus color="#0d9488" size={14} />
+                          <Plus color="#0d9488" size={16} />
                         </TouchableOpacity>
-                      </View>
-                    )}
+                      )}
+                    </View>
                     <Text style={{ fontWeight: '800', color: '#0f172a' }}>{formatINR(item.lineTotal)}</Text>
                     <TouchableOpacity
+                      hitSlop={8}
+                      accessibilityLabel="Remove"
                       onPress={() => setCart((prev) => prev.filter((i) => i.lineId !== item.lineId))}
                     >
                       <Trash2 color="#ef4444" size={16} />
@@ -763,6 +812,40 @@ export default function PosScreen() {
                   ))}
                 </View>
               </View>
+
+              {/* Discount and sums */}
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, marginTop: 12 }}>
+                <Text style={{ flex: 1, fontSize: 13, fontWeight: '700', color: '#0f172a' }}>Discount</Text>
+                <TextInput
+                  value={discount}
+                  onChangeText={setDiscount}
+                  keyboardType="numeric"
+                  placeholder="0"
+                  accessibilityLabel="Discount"
+                  style={[styles.input, { width: 84, marginBottom: 0, textAlign: 'right' }]}
+                />
+                <Chips
+                  options={[
+                    { id: 'flat', label: '₹' },
+                    { id: 'percent', label: '%' },
+                  ]}
+                  value={discountType}
+                  onChange={setDiscountType}
+                />
+              </View>
+              {[
+                ['Subtotal', totals.subtotal, totals.grandTotal !== totals.subtotal],
+                ['Discount', -totals.billDiscountAmount, totals.billDiscountAmount > 0],
+                [totals.gstMode === 'exclusive' ? 'GST added' : 'GST included', totals.gstTotal, totals.gstTotal > 0],
+                ['Round off', totals.roundOff, totals.roundOff !== 0],
+              ]
+                .filter(([, , show]) => show)
+                .map(([label, value]) => (
+                  <View key={label} style={styles.sumRow}>
+                    <Text style={styles.sumText}>{label}</Text>
+                    <Text raw style={styles.sumText}>{formatINR(value)}</Text>
+                  </View>
+                ))}
 
               {/* Customer Details */}
               <View style={{ marginTop: 16, gap: 8 }}>
@@ -832,13 +915,40 @@ export default function PosScreen() {
                 </View>
               )}
 
-              {payMode === 'upi' && (
+              {payMode === 'udhaar' && (
+                <View style={styles.payBox}>
+                  <Text style={styles.label}>Paying now (₹), if any</Text>
+                  <TextInput
+                    value={paidNow}
+                    onChangeText={setPaidNow}
+                    keyboardType="numeric"
+                    placeholder="0"
+                    accessibilityLabel="Paying now"
+                    style={styles.input}
+                  />
+                  {paidNowNum > 0 && (
+                    <Chips
+                      options={[
+                        { id: 'cash', label: 'Cash' },
+                        { id: 'upi', label: 'UPI' },
+                      ]}
+                      value={paidNowBy}
+                      onChange={setPaidNowBy}
+                    />
+                  )}
+                  <Text style={{ fontSize: 13, fontWeight: '700', color: '#b45309', marginTop: 8 }}>
+                    {formatINR(restOnUdhaar)} goes on Udhaar
+                  </Text>
+                </View>
+              )}
+
+              {(payMode === 'upi' || (payMode === 'udhaar' && paidNowNum > 0 && paidNowBy === 'upi')) && (
                 <View style={[styles.payBox, { alignItems: 'center' }]}>
                   {shopUpiId ? (
                     <>
                       <QRCode value={upiUri} size={140} />
                       <Text style={{ fontSize: 12, color: '#475569', marginTop: 8 }}>
-                        UPI: {shopUpiId} • {formatINR(totals.grandTotal)}
+                        UPI: {shopUpiId} • {formatINR(upiAmount)}
                       </Text>
                     </>
                   ) : (
@@ -896,6 +1006,14 @@ export default function PosScreen() {
           icon={MessageCircle}
           color="#15803d"
           onPress={() => openLink(buildWhatsAppBillUrl(completedBill, shop))}
+        />
+        <Button
+          title="Print Bill"
+          icon={Printer}
+          color="#334155"
+          onPress={() =>
+            printBill(completedBill, shop, lang).catch((err) => Alert.alert('Could Not Print', String(err.message)))
+          }
         />
         <Button title="Next Bill" onPress={() => setCompletedBill(null)} />
       </Sheet>
@@ -1064,6 +1182,8 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
     borderColor: '#f1f5f9',
   },
+  sumRow: { flexDirection: 'row', justifyContent: 'space-between', marginTop: 6 },
+  sumText: { fontSize: 13, color: '#475569' },
   qtyBox: {
     flexDirection: 'row',
     alignItems: 'center',

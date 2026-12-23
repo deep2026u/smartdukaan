@@ -1,12 +1,40 @@
 import Shop from '../models/Shop.js';
 import { loadShopForClient, shopForClient } from '../utils/planAccess.js';
-import { cleanPhone } from '../utils/validation.js';
+import { badRequest, cleanPhone } from '../utils/validation.js';
 
 export async function getShopProfile(req, res, next) {
   try {
     const shop = await loadShopForClient(req.businessId);
     if (!shop) return res.status(404).json({ message: 'Shop not found' });
     res.json({ shop });
+  } catch (err) {
+    next(err);
+  }
+}
+
+/** The number of this phone or browser in the shop. The same device always gets the same one. */
+export async function registerDevice(req, res, next) {
+  try {
+    const id = String(req.body?.deviceId || '').trim().slice(0, 80);
+    if (id.length < 8) throw badRequest('Device id is missing');
+    const { businessId } = req;
+    const find = async () =>
+      (await Shop.findOne({ businessId }).select('+devices').lean())?.devices?.find((d) => d.id === id)?.no;
+
+    let deviceNo = await find();
+    if (!deviceNo) {
+      const { deviceSeq } = await Shop.findOneAndUpdate(
+        { businessId },
+        { $inc: { deviceSeq: 1 } },
+        { returnDocument: 'after' }
+      );
+      await Shop.updateOne(
+        { businessId, 'devices.id': { $ne: id } },
+        { $push: { devices: { id, no: deviceSeq } } }
+      );
+      deviceNo = await find(); // the first one saved wins if two requests raced
+    }
+    res.json({ deviceNo });
   } catch (err) {
     next(err);
   }
@@ -27,6 +55,7 @@ export async function updateShopProfile(req, res, next) {
       'showGstinOnReceipt',
       'showMrpSavings',
       'gstEnabled',
+      'roundOffBills',
       'gstMode',
       'defaultGstPercent',
       'stateName',

@@ -27,7 +27,7 @@ import {
 } from '../services/db';
 import { lookupExternalBarcode } from '../services/barcodeLookup';
 import { PRODUCT_CATEGORIES } from '../utils/demoData';
-import { formatINR } from '../utils/formatters';
+import { formatINR, quantityText } from '../utils/formatters';
 import { t, tr } from '../utils/i18n';
 import { planState, productsLeft } from '../utils/plan';
 import { refreshShop } from '../services/shopUpdates';
@@ -36,6 +36,7 @@ import {
   addLooseItem,
   addManualItem,
   addCarryBag,
+  setItemQty,
   updateItemQty,
   updateLooseWeight,
   setItemDiscount,
@@ -44,8 +45,8 @@ import {
   setCustomer,
   clearCart,
   restoreHeldBill,
-  computeCartTotals,
 } from '../store/posSlice';
+import { computeCartTotals, itemQuantity } from '../utils/billMath';
 import { setPendingSyncCount, showToast } from '../store/uiSlice';
 import BarcodeScannerModal from '../components/pos/BarcodeScannerModal';
 import LooseWeightModal from '../components/pos/LooseWeightModal';
@@ -54,6 +55,41 @@ import HeldBillsModal from '../components/pos/HeldBillsModal';
 import CheckoutModal from '../components/pos/CheckoutModal';
 import InvoiceModal from '../components/pos/InvoiceModal';
 import ProductFormModal from '../components/products/ProductFormModal';
+
+function findProducts(products, category, text) {
+  const q = text.trim().toLowerCase();
+  return products.filter((p) => {
+    if (category !== 'all' && p.category !== category) return false;
+    return !q || [p.name, p.nameHi, p.sku, p.barcode].some((field) => field && field.toLowerCase().includes(q));
+  });
+}
+
+/** Number of pieces, which can be typed. An empty box goes back to the old number. */
+function QtyInput({ value, onChange }) {
+  const [text, setText] = useState(null); // null: not being typed in
+  return (
+    <input
+      type="number"
+      inputMode="numeric"
+      min={1}
+      value={text ?? value}
+      aria-label={tr('Quantity')}
+      onFocus={(e) => {
+        setText(String(value));
+        e.target.select();
+      }}
+      onChange={(e) => {
+        setText(e.target.value);
+        onChange(e.target.value);
+      }}
+      onBlur={() => setText(null)}
+      onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
+      className="w-12 bg-transparent text-center text-xs font-extrabold focus:outline-none"
+    />
+  );
+}
+
+const SCAN_KEY_GAP_MS = 60; // a scanner types much faster than a person
 
 export default function PosBillingPage() {
   const dispatch = useDispatch();
@@ -110,67 +146,45 @@ export default function PosBillingPage() {
   }, [search]);
 
   const totals = useMemo(
-    () => computeCartTotals(pos, shop?.gstMode || 'inclusive'),
-    [pos, shop?.gstMode]
+    () => computeCartTotals(pos, shop),
+    [pos, shop]
   );
 
-  const filteredProducts = useMemo(() => {
-    const q = debouncedSearch.trim().toLowerCase();
-    return products.filter((p) => {
-      const matchCat = category === 'all' || p.category === category;
-      if (!matchCat) return false;
-      if (!q) return true;
-      return (
-        p.name.toLowerCase().includes(q) ||
-        (p.nameHi && p.nameHi.toLowerCase().includes(q)) ||
-        (p.sku && p.sku.toLowerCase().includes(q)) ||
-        (p.barcode && p.barcode.toLowerCase().includes(q))
-      );
-    });
-  }, [products, category, debouncedSearch]);
+  const filteredProducts = useMemo(
+    () => findProducts(products, category, debouncedSearch),
+    [products, category, debouncedSearch]
+  );
 
-  /** Returns true when the item went straight into the cart. */
-  function handleProductTap(product) {
+  /** Says that more is being sold than the stock shows. The sale goes on: the goods are on the counter. */
+  function warnStock(product, wanted) {
     const avail = Number(product.stock || 0);
-    if (avail <= 0) {
-      dispatch(showToast({ message: tr('{0} is finished. Add stock first.', product.name), type: 'error' }));
-      return false;
-    }
+    if (wanted <= avail) return false;
+    dispatch(
+      showToast({
+        message: tr('{0}: stock shows only {1}. Added to the bill; correct the stock later.', product.name, Math.max(0, avail)),
+        type: 'info',
+      })
+    );
+    return true;
+  }
+
+  /** Returns 'added', 'warned' (added, with a stock warning) or '' when the weight is still to be asked. */
+  function handleProductTap(product) {
     if (product.isLoose) {
       setEditingLineId(null);
       setLooseProduct(product);
-      return false;
-    } else {
-      const existing = pos.items.find((i) => i.productId === product.id && !i.isLoose);
-      if (existing && existing.qty >= avail) {
-        dispatch(
-          showToast({
-            message: tr('Only {0} {1} of {2} left', avail, product.unit || 'pcs', product.name),
-            type: 'error',
-          })
-        );
-        return false;
-      }
-      dispatch(addPackedItem(product));
-      return true;
+      return '';
     }
+    const existing = pos.items.find((i) => i.productId === product.id && !i.isLoose);
+    dispatch(addPackedItem(product));
+    return warnStock(product, (existing?.qty || 0) + 1) ? 'warned' : 'added';
   }
 
-  function handleCartIncrement(item) {
-    if (!item.isManual) {
-      const prod = products.find((p) => p.id === item.productId);
-      const avail = prod ? Number(prod.stock || 0) : item.availableStock;
-      if (avail !== undefined && item.qty >= avail) {
-        dispatch(
-          showToast({
-            message: tr('Only {0} {1} of {2} left', avail, item.unit || 'pcs', item.name),
-            type: 'error',
-          })
-        );
-        return;
-      }
-    }
-    dispatch(updateItemQty({ lineId: item.lineId, delta: 1 }));
+  function stockProblem(item) {
+    if (item.isManual) return '';
+    const prod = products.find((p) => p.id === item.productId);
+    const avail = Number(prod?.stock || 0);
+    return prod && itemQuantity(item) > avail ? tr('Stock shows only {0}', Math.max(0, avail)) : '';
   }
 
   /** False when the plan has ended. Asks the server first, in case the shop has just renewed. */
@@ -198,22 +212,6 @@ export default function PosBillingPage() {
       return;
     }
     if (!(await planAllowsBilling())) return;
-    for (const item of pos.items) {
-      if (item.isManual) continue;
-      const prod = products.find((p) => p.id === item.productId);
-      if (!prod) continue;
-      const avail = Number(prod.stock || 0);
-      const reqQty = item.isLoose ? Number(item.weightGrams || 0) / 1000 : Number(item.qty || 0);
-      if (avail <= 0 || reqQty > avail) {
-        dispatch(
-          showToast({
-            message: tr('Only {1} {2} of {0} left', item.name, avail, prod.unit || 'pcs'),
-            type: 'error',
-          })
-        );
-        return;
-      }
-    }
     setCheckoutOpen(true);
   }
 
@@ -234,7 +232,7 @@ export default function PosBillingPage() {
       });
       return;
     }
-    if (!handleProductTap(match)) return;
+    if (handleProductTap(match) !== 'added') return;
     dispatch(
       showToast({
         message: tr('Added {0} ({1})', lang === 'hi' ? match.nameHi || match.name : match.name, formatINR(match.sellingPrice)),
@@ -273,12 +271,14 @@ export default function PosBillingPage() {
   function handleSearchKeyDown(e) {
     if (e.key === 'Enter' && search.trim()) {
       const q = search.trim().toLowerCase();
-      const exactBarcode = products.find((p) => p.barcode === q || p.sku?.toLowerCase() === q);
+      const exactBarcode = products.find((p) => p.barcode?.toLowerCase() === q || p.sku?.toLowerCase() === q);
+      // The list on screen follows the typing a moment later, so look again for what is typed now
+      const found = findProducts(products, category, search);
       if (exactBarcode) {
         handleProductTap(exactBarcode);
         setSearch('');
-      } else if (filteredProducts.length === 1) {
-        handleProductTap(filteredProducts[0]);
+      } else if (found.length === 1) {
+        handleProductTap(found[0]);
         setSearch('');
       } else if (/^\d{6,14}$/.test(search.trim())) {
         handleBarcodeDetected(search.trim());
@@ -286,6 +286,31 @@ export default function PosBillingPage() {
       }
     }
   }
+
+  // A USB or Bluetooth scanner works like a keyboard. This hears it when no box is selected.
+  const onScan = useRef(null);
+  const busy =
+    scannerOpen || manualOpen || heldOpen || checkoutOpen || looseProduct || completedBill || scannedNewProduct;
+  useEffect(() => {
+    onScan.current = busy ? null : handleBarcodeDetected;
+  });
+  useEffect(() => {
+    let typed = '';
+    let lastAt = 0;
+    function onKeyDown(e) {
+      if (/^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName) || e.ctrlKey || e.altKey || e.metaKey) return;
+      if (e.timeStamp - lastAt > SCAN_KEY_GAP_MS) typed = '';
+      lastAt = e.timeStamp;
+      if (e.key === 'Enter' && typed.length >= 4) {
+        e.preventDefault(); // or it would press the button used last
+        e.stopPropagation();
+        onScan.current?.(typed);
+        typed = '';
+      } else if (e.key.length === 1) typed += e.key;
+    }
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, []);
 
   async function handleHoldBill() {
     if (pos.items.length === 0) return;
@@ -465,9 +490,7 @@ export default function PosBillingPage() {
                       className="inline-flex items-center gap-1.5 rounded-xl bg-amber-100 px-3 py-1.5 text-xs font-bold text-amber-800 dark:bg-amber-950/60 dark:text-amber-300"
                     >
                       <Scale className="h-3.5 w-3.5" />
-                      {item.weightGrams >= 1000
-                        ? tr('{0} kg', (item.weightGrams / 1000).toFixed(2))
-                        : `${item.weightGrams} g`}
+                      {quantityText(item)}
                     </button>
                   ) : (
                     <div className="inline-flex items-center rounded-xl border border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-900">
@@ -478,10 +501,13 @@ export default function PosBillingPage() {
                       >
                         <Minus className="h-3.5 w-3.5" />
                       </button>
-                      <span className="px-2.5 text-xs font-extrabold">{item.qty}</span>
+                      <QtyInput
+                        value={item.qty}
+                        onChange={(qty) => dispatch(setItemQty({ lineId: item.lineId, qty }))}
+                      />
                       <button
                         type="button"
-                        onClick={() => handleCartIncrement(item)}
+                        onClick={() => dispatch(updateItemQty({ lineId: item.lineId, delta: 1 }))}
                         className="p-2 text-slate-600 hover:text-teal-600 dark:text-slate-300"
                       >
                         <Plus className="h-3.5 w-3.5" />
@@ -515,6 +541,10 @@ export default function PosBillingPage() {
                     </button>
                   </div>
                 </div>
+
+                {stockProblem(item) && (
+                  <p className="mt-1.5 text-xs font-semibold text-amber-700 dark:text-amber-400">{stockProblem(item)}</p>
+                )}
 
                 {editingItemDiscId === item.lineId && (
                   <div className="mt-2 flex items-center gap-2 pt-2 border-t border-slate-200 dark:border-slate-700">
@@ -615,6 +645,12 @@ export default function PosBillingPage() {
               <div className="flex justify-between text-slate-400">
                 <span>{t(lang, 'gstIncluded')}</span>
                 <span>{formatINR(totals.gstTotal)}</span>
+              </div>
+            )}
+            {totals.roundOff !== 0 && (
+              <div className="flex justify-between text-slate-400">
+                <span>{tr('Round off')}</span>
+                <span>{formatINR(totals.roundOff)}</span>
               </div>
             )}
             <div className="flex justify-between text-base font-extrabold text-slate-900 dark:text-white pt-1.5 border-t border-slate-200 dark:border-slate-800">
@@ -761,9 +797,7 @@ export default function PosBillingPage() {
                     {cartItem && (
                       <span className="absolute -top-2 -right-2 z-10 rounded-full bg-teal-600 px-2 py-0.5 text-xs font-extrabold text-white shadow-sm">
                         {cartItem.isLoose
-                          ? cartItem.weightGrams >= 1000
-                            ? tr('{0}kg', (cartItem.weightGrams / 1000).toFixed(1))
-                            : `${cartItem.weightGrams}g`
+                          ? quantityText(cartItem)
                           : tr('{0} in bill', cartItem.qty)}
                       </span>
                     )}
@@ -827,16 +861,16 @@ export default function PosBillingPage() {
                           <span className="text-xs text-emerald-600 font-bold dark:text-emerald-400">
                             {tr('₹{0} below MRP', Math.round(product.mrp - product.sellingPrice))}
                           </span>
-                          <span className="text-xs text-slate-500">
-                            {tr('GST {0}%', product.gstPercent || 0)}
-                          </span>
+                          {shop?.gstEnabled && (
+                            <span className="text-xs text-slate-500">{tr('GST {0}%', product.gstPercent || 0)}</span>
+                          )}
                         </div>
                       )}
-                      {product.mrp <= product.sellingPrice && (
+                      {shop?.gstEnabled && !(product.mrp > product.sellingPrice) && (
                         <div className="flex justify-between mt-0.5">
-                          <span className="text-xs text-slate-500">
-                            {tr('GST {0}%', product.gstPercent || 0)}
-                          </span>
+                          {shop?.gstEnabled && (
+                            <span className="text-xs text-slate-500">{tr('GST {0}%', product.gstPercent || 0)}</span>
+                          )}
                         </div>
                       )}
                     </div>

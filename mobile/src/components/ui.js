@@ -1,5 +1,6 @@
 import React from 'react';
-import { ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { ScrollView, StyleSheet, TouchableOpacity, View } from 'react-native';
+import Text from './Text';
 import TextInput from './TextInput';
 
 /** An input with its name above it, so it stays clear what the box is after typing. */

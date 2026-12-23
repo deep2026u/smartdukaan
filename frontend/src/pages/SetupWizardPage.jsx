@@ -56,6 +56,7 @@ export default function SetupWizardPage() {
         address: form.address.trim(),
         phone: form.phone.trim(),
         gstin: form.gstin.trim().toUpperCase(),
+        gstEnabled: Boolean(form.gstin.trim()),
         upiId: form.upiId.trim(),
         counterPrefix: form.counterPrefix.trim().toUpperCase() || 'C1',
         setupCompleted: true,

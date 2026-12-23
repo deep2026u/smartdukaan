@@ -5,10 +5,10 @@ import {
   RefreshControl,
   Share,
   StyleSheet,
-  Text,
   TouchableOpacity,
   View,
 } from 'react-native';
+import Text from '../components/Text';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { MenuButton } from '../components/AppMenu';
 import { MessageCircle, RefreshCw, Search, Share2, X } from 'lucide-react-native';
@@ -17,7 +17,8 @@ import TextInput from '../components/TextInput';
 import { Button, Chips } from '../components/ui';
 import { useAppStore } from '../store/useAppStore';
 import { counterOf, isOwnerUser } from '../utils/access';
-import { billProfit, indexProducts, isLiveBill, paidOnBill, payModeLabel } from '../utils/cash';
+import { billProfit, indexProducts } from '../utils/billMath';
+import { isLiveBill, paidOnBill, payModeLabel } from '../utils/cash';
 import { Alert, openLink } from '../utils/dialogs';
 import { customerName, formatDateTime, formatINR, localDay, toNumber } from '../utils/formatters';
 import { useRefresh } from '../utils/useRefresh';
@@ -181,6 +182,8 @@ export default function BillsScreen({ route, navigation }) {
           ) : (
             <Text style={[styles.badge, styles.badgeReturned]}>Returned</Text>
           )}
+          {isLiveBill(b) && b.returns?.length > 0 && <Text style={[styles.badge, styles.badgeReturned]}>Items returned</Text>}
+          {isOwner && b.priceAlert ? <Text style={[styles.badge, styles.badgeReturned]}>Below your price</Text> : null}
         </View>
       </TouchableOpacity>
     );

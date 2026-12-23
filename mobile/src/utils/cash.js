@@ -50,25 +50,3 @@ export function periodStart(period) {
   d.setDate(d.getDate() - (period === 'week' ? 6 : period === 'month' ? 29 : 0));
   return localDay(d);
 }
-
-/** Profit on one bill. Where the purchase price is unknown, cost is taken as 85% of the price. */
-export function billProfit(bill, productById) {
-  let profit = -Number(bill.billDiscountAmount || 0);
-  for (const item of bill.items || []) {
-    const known = Number(productById.get(item.productId)?.purchasePrice || 0);
-    const cost = known > 0 ? known : Number(item.sellingPrice || 0) * 0.85;
-    const qty = item.isLoose ? Number(item.weightGrams || 0) / 1000 : Number(item.qty || 0);
-    profit += Number(item.lineTotal || 0) - cost * qty;
-  }
-  return profit;
-}
-
-/** Products by both of their ids, since a bill may carry either. */
-export function indexProducts(products) {
-  const byId = new Map();
-  for (const p of products) {
-    if (p.id) byId.set(p.id, p);
-    if (p._id) byId.set(p._id, p);
-  }
-  return byId;
-}

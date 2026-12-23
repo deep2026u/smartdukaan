@@ -6,19 +6,25 @@
 2. Fill in the address, GSTIN (if you have one) and UPI ID. The UPI ID is what customers' payment QR codes pay into, so check it carefully.
 3. Sign in and add products under **Products**, one at a time, from Excel or from a photo of a price list. Name, selling price and stock are enough; barcode, MRP and GST are under **More details**.
 
-Use the **हिन्दी** button at the top to change the language, and **Help** for short answers on any page.
+Use the **हिन्दी** button at the top to change the language (in the mobile app: **Menu**, or the sign-in page), and **Help** for short answers on any page.
 
 If the platform requires approval, you can sign in once your shop is approved.
 
 ## Making a bill
 
 1. Open **New Bill**. Tap products, search, or scan barcodes. Use **Quick Item** for something not in your list.
+   - **Loose items:** enter the weight, or the money, such as sugar for ₹20.
+   - Tap a quantity in the bill to type it. A USB scanner works without tapping the search box first.
+   - If the stock shows less than you are selling, the app warns you but lets you sell. Correct the stock later.
+   - A bill you have started is still there after closing or refreshing the app.
 2. Tap **Take Payment** and choose how the customer paid. The name and mobile number are optional, except for Udhaar:
    - **Cash**: enter the amount received to see the change.
    - **UPI QR**: show the QR, then confirm once the money has actually arrived. The app cannot check your bank for you.
    - **Card** or **Cash + UPI** (part cash, part UPI): web app only.
-   - **Udhaar**: adds the amount to the customer's khata. The name and a 10-digit mobile number are required.
+   - **Udhaar**: adds the amount to the customer's khata. The name and a 10-digit mobile number are required. If the customer pays a part now, enter it under **Paying now**; only the rest goes on Udhaar.
 3. Print the bill, or send it on WhatsApp.
+
+Totals are rounded to whole rupees. You can turn this off in the web app's settings.
 
 **Hold** (web app) parks a bill so you can serve someone else.
 
@@ -29,12 +35,14 @@ Keep working. Bills, returns, Udhaar payments, products, stock changes and cash 
 - Do not clear browser data or uninstall the app while something is waiting.
 - Signing out is safe: waiting items stay and upload when you sign in to the same shop again.
 - Signing in to a **different** shop on that device asks before deleting waiting items.
-- Offline, use one computer and one phone per counter. Two computers on the same counter could print the same bill number.
+- Open the app once with internet on each new device, so that it gets its own bill numbers.
 - Registering, signing in, staff changes and shop settings need internet.
 
 ## Returns
 
-Open **Bills**, find the bill, and return it. Stock goes back and any Udhaar on that bill is reversed. A return covers the whole bill and cannot be undone.
+Open **Bills**, find the bill, and return it. Stock goes back and any Udhaar on that bill is reversed. A return cannot be undone.
+
+If only some items came back, choose **Return some items** (mobile: **Return Items**). The app shows how much to take off the Udhaar and how much to give back.
 
 If the customer had already paid part of that Udhaar, their balance becomes an advance (shown as a minus) and is used on their next Udhaar bill.
 

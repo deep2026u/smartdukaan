@@ -1,7 +1,8 @@
 import Invoice from '../models/Invoice.js';
 import Shop from '../models/Shop.js';
 
-const INVOICE_RE = /^SD-([A-Z0-9]+)-(\d{4})-(\d+)$/;
+// C1D2-26-0001: counter C1, device 2. Apps before 1.6.0 send SD-C1-2026-0001.
+const INVOICE_RE = /^(?:SD-([A-Z0-9]+)-(\d{4})|([A-Z0-9]+)-(\d{2}))-(\d+)$/;
 
 /** { 'invoiceSeqs.2026.C1': 41 } for the highest number seen per year and series. */
 function highestByPath(invoiceNumbers) {
@@ -9,8 +10,8 @@ function highestByPath(invoiceNumbers) {
   for (const number of invoiceNumbers) {
     const m = INVOICE_RE.exec(String(number || ''));
     if (!m) continue;
-    const path = `invoiceSeqs.${m[2]}.${m[1]}`;
-    max[path] = Math.max(max[path] || 0, Number(m[3]));
+    const path = m[1] ? `invoiceSeqs.${m[2]}.${m[1]}` : `invoiceSeqs.20${m[4]}.${m[3]}`;
+    max[path] = Math.max(max[path] || 0, Number(m[5]));
   }
   return max;
 }

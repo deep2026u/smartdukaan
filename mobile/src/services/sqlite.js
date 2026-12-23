@@ -271,7 +271,7 @@ export const sqliteDb = {
   async updateProductStock(id, nextStock) {
     const db = await getDb();
     await db.runAsync('UPDATE products SET stock = ? WHERE id = ?', [
-      Math.max(0, Number(nextStock) || 0),
+      Number(nextStock) || 0,
       id,
     ]);
   },

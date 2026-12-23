@@ -70,6 +70,7 @@ export default function SettingsPage() {
     receiptFooter: '',
     showGstinOnReceipt: true,
     showMrpSavings: true,
+    roundOffBills: true,
     gstEnabled: false,
     gstMode: 'inclusive',
     defaultGstPercent: 0,
@@ -91,6 +92,7 @@ export default function SettingsPage() {
         receiptFooter: s.receiptFooter || '',
         showGstinOnReceipt: s.showGstinOnReceipt ?? true,
         showMrpSavings: s.showMrpSavings ?? true,
+        roundOffBills: s.roundOffBills ?? true,
         gstEnabled: s.gstEnabled ?? Boolean(s.gstin),
         gstMode: s.gstMode || 'inclusive',
         defaultGstPercent: s.defaultGstPercent ?? 0,
@@ -542,6 +544,17 @@ export default function SettingsPage() {
                 />
                 <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
                   {tr('Show how much the customer saved on MRP')}
+                </span>
+              </label>
+              <label className="flex items-center gap-2.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={form.roundOffBills}
+                  onChange={(e) => setForm({ ...form, roundOffBills: e.target.checked })}
+                  className="h-4 w-4 rounded text-teal-600"
+                />
+                <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                  {tr('Round the bill total to whole rupees')}
                 </span>
               </label>
             </div>

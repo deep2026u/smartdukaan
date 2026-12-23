@@ -1,11 +1,13 @@
 import React, { useState } from 'react';
-import { View, Text, TouchableOpacity, StyleSheet, KeyboardAvoidingView, ScrollView } from 'react-native';
+import { View, TouchableOpacity, StyleSheet, KeyboardAvoidingView, ScrollView } from 'react-native';
+import Text from '../components/Text';
 import TextInput from '../components/TextInput';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Store, ArrowRight, Eye, EyeOff } from 'lucide-react-native';
 import { useAppStore } from '../store/useAppStore';
 import { mobileApi } from '../services/api';
 import { Alert } from '../utils/dialogs';
+import { setLang, useLang } from '../utils/i18n';
 
 /** Asks before another shop's unsynced bills are deleted. Resolves to true to go ahead. */
 function confirmDiscard(count, shopName) {
@@ -25,6 +27,7 @@ function confirmDiscard(count, shopName) {
 }
 
 export default function LoginScreen() {
+  const lang = useLang((s) => s.lang);
   const login = useAppStore((s) => s.login);
   const register = useAppStore((s) => s.register);
 
@@ -109,10 +112,13 @@ export default function LoginScreen() {
             <View style={styles.logoBox}>
               <Store color="#ffffff" size={28} />
             </View>
-            <View>
+            <View style={{ flex: 1 }}>
               <Text style={styles.brandTitle}>SmartDukaan</Text>
               <Text style={styles.brandSub}>Billing, stock and Udhaar for your shop</Text>
             </View>
+            <TouchableOpacity onPress={() => setLang(lang === 'hi' ? 'en' : 'hi')} hitSlop={10} accessibilityLabel="Change language">
+              <Text raw style={{ color: '#0d9488', fontWeight: '800' }}>{lang === 'hi' ? 'English' : 'हिन्दी'}</Text>
+            </TouchableOpacity>
           </View>
 
           <View style={styles.card}>

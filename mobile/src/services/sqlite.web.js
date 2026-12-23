@@ -72,7 +72,7 @@ export const sqliteDb = {
     await write(KEYS.PRODUCTS, [...[...rows.values()].reverse(), ...list]);
   },
   async updateProductStock(id, nextStock) {
-    const stock = Math.max(0, Number(nextStock) || 0);
+    const stock = Number(nextStock) || 0;
     const list = await read(KEYS.PRODUCTS, []);
     await write(KEYS.PRODUCTS, list.map((p) => (p.id === id ? { ...p, stock } : p)));
   },

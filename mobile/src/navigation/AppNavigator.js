@@ -19,6 +19,7 @@ import AppMenu, { MenuProvider } from '../components/AppMenu';
 import { confirmLogout, useAppStore } from '../store/useAppStore';
 import { counterOf, isOwnerUser } from '../utils/access';
 import { openLink } from '../utils/dialogs';
+import { t, useLang } from '../utils/i18n';
 import LoginScreen from '../screens/LoginScreen';
 import DashboardScreen from '../screens/DashboardScreen';
 import PosScreen from '../screens/PosScreen';
@@ -54,6 +55,7 @@ export default function AppNavigator() {
   const ready = useAppStore((s) => s.ready);
   const user = useAppStore((s) => s.user);
   const shop = useAppStore((s) => s.shop);
+  const lang = useLang((s) => s.lang);
   const { bottom } = useSafeAreaInsets(); // room for the phone's own navigation bar
   const navigationRef = useNavigationContainerRef();
   const [menuOpen, setMenuOpen] = useState(false);
@@ -133,7 +135,7 @@ export default function AppNavigator() {
               name={name}
               component={screen}
               options={{
-                tabBarLabel: label,
+                tabBarLabel: t(label, lang),
                 tabBarIcon: ({ color, size }) => <Icon color={color} size={size} />,
                 ...(inBar ? {} : { tabBarButton: Nothing, tabBarItemStyle: { display: 'none' } }),
               }}
@@ -142,7 +144,7 @@ export default function AppNavigator() {
           <Tab.Screen
             name="Menu"
             component={Nothing}
-            options={{ tabBarIcon: ({ color, size }) => <Menu color={color} size={size} /> }}
+            options={{ tabBarLabel: t('Menu', lang), tabBarIcon: ({ color, size }) => <Menu color={color} size={size} /> }}
             listeners={{
               tabPress: (e) => {
                 e.preventDefault(); // opens the list of pages instead of a page of its own

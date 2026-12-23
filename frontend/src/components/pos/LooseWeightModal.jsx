@@ -1,9 +1,11 @@
 import { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Scale, X } from 'lucide-react';
-import { formatINR } from '../../utils/formatters';
+import { gramsForAmount } from '../../utils/billMath';
+import { formatINR, quantityText } from '../../utils/formatters';
 import { tr, useLang } from '../../utils/i18n';
 
+const QUICK_AMOUNTS = [10, 20, 30, 50, 100, 200];
 const QUICK_WEIGHTS = [
   { label: '100g', grams: 100 },
   { label: '250g', grams: 250 },
@@ -15,24 +17,29 @@ const QUICK_WEIGHTS = [
 
 export default function LooseWeightModal({ product, onClose, onConfirm }) {
   useLang();
-  const [grams, setGrams] = useState(500);
+  const [by, setBy] = useState('weight'); // 'weight' | 'amount'
+  const [typedGrams, setGrams] = useState(500);
+  const [amount, setAmount] = useState('');
 
   useEffect(() => {
     if (product) {
+      setBy('weight');
+      setAmount('');
       setGrams(product.initialGrams || 500);
     }
   }, [product]);
 
   if (!product) return null;
 
+  const grams = by === 'amount' ? gramsForAmount(amount, product.sellingPrice) : Number(typedGrams) || 0;
   const calculatedPrice = ((Number(grams) || 0) / 1000) * Number(product.sellingPrice || 0);
   const availKg = Number(product.stock || 0);
-  const exceedsStock = availKg <= 0 || Number(grams) / 1000 > availKg;
+  const exceedsStock = grams / 1000 > availKg;
 
   function handleSubmit(e) {
     e.preventDefault();
-    if (!grams || grams <= 0 || exceedsStock) return;
-    onConfirm(product, Number(grams));
+    if (!(grams > 0)) return;
+    onConfirm(product, grams);
     onClose();
   }
 
@@ -69,6 +76,60 @@ export default function LooseWeightModal({ product, onClose, onConfirm }) {
           </div>
 
           <form onSubmit={handleSubmit} className="space-y-4">
+            <div className="grid grid-cols-2 gap-1.5 rounded-2xl bg-slate-100 p-1 dark:bg-slate-800">
+              {[
+                { id: 'weight', label: tr('By weight') },
+                { id: 'amount', label: tr('By amount (₹)') },
+              ].map((o) => (
+                <button
+                  key={o.id}
+                  type="button"
+                  onClick={() => setBy(o.id)}
+                  className={`rounded-xl py-2 text-xs font-bold ${
+                    by === o.id ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-900 dark:text-white' : 'text-slate-500'
+                  }`}
+                >
+                  {o.label}
+                </button>
+              ))}
+            </div>
+
+            {by === 'amount' && (
+              <>
+                <div className="grid grid-cols-3 gap-2">
+                  {QUICK_AMOUNTS.map((rupees) => (
+                    <button
+                      key={rupees}
+                      type="button"
+                      onClick={() => setAmount(String(rupees))}
+                      className={`rounded-2xl py-3 text-sm font-bold border transition ${
+                        Number(amount) === rupees
+                          ? 'border-teal-600 bg-teal-600 text-white shadow-sm'
+                          : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200'
+                      }`}
+                    >
+                      ₹{rupees}
+                    </button>
+                  ))}
+                </div>
+                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300">
+                  {tr('Customer wants goods for (₹)')}
+                  <input
+                    type="number"
+                    min={0}
+                    step="any"
+                    autoFocus
+                    value={amount}
+                    onChange={(e) => setAmount(e.target.value)}
+                    placeholder="20"
+                    className="mt-1 w-full rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-base font-bold focus:border-teal-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800"
+                  />
+                </label>
+              </>
+            )}
+
+            {by === 'weight' && (
+            <>
             {/* Quick Weight Chips */}
             <div className="grid grid-cols-3 gap-2">
               {QUICK_WEIGHTS.map((w) => (
@@ -95,9 +156,9 @@ export default function LooseWeightModal({ product, onClose, onConfirm }) {
               <div className="flex items-center gap-2">
                 <input
                   type="number"
-                  min={10}
-                  step={10}
-                  value={grams}
+                  min={0}
+                  step="any"
+                  value={typedGrams}
                   onChange={(e) => setGrams(e.target.value)}
                   className="flex-1 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-base font-bold focus:border-teal-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800"
                 />
@@ -107,10 +168,19 @@ export default function LooseWeightModal({ product, onClose, onConfirm }) {
               </div>
             </div>
 
+            </>
+            )}
+
+            {exceedsStock && (
+              <p className="rounded-xl bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-800 dark:bg-amber-950/40 dark:text-amber-300">
+                {tr('Stock shows only {0} kg. You can still sell it; correct the stock later.', availKg)}
+              </p>
+            )}
+
             {/* Live Price Preview */}
             <div className="flex items-center justify-between rounded-2xl bg-teal-50 px-4 py-3 dark:bg-teal-950/40">
               <span className="text-sm font-semibold text-teal-800 dark:text-teal-200">
-                {tr('Price for {0}', grams >= 1000 ? tr('{0} kg', (grams / 1000).toFixed(2)) : `${grams} g`)}
+                {tr('Price for {0}', quantityText({ isLoose: true, weightGrams: grams }))}
               </span>
               <span className="text-xl font-extrabold text-teal-700 dark:text-teal-300">
                 {formatINR(Math.round(calculatedPrice * 100) / 100)}
@@ -119,7 +189,8 @@ export default function LooseWeightModal({ product, onClose, onConfirm }) {
 
             <button
               type="submit"
-              className="w-full rounded-2xl bg-teal-600 py-3.5 text-sm font-bold text-white shadow-md hover:bg-teal-700 active:scale-[0.99] transition"
+              disabled={!(grams > 0)}
+              className="w-full rounded-2xl bg-teal-600 py-3.5 text-sm font-bold text-white shadow-md hover:bg-teal-700 active:scale-[0.99] disabled:opacity-50 transition"
             >
               {tr('Add to Bill')}
             </button>

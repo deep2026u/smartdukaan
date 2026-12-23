@@ -149,7 +149,8 @@ export default function InventoryPage() {
     };
 
     await db.products.update(prod.id, {
-      stock: Math.max(0, round3(Number(prod.stock || 0) + delta)),
+      // Goods taken out stop at zero; goods coming in first fill what was sold without stock
+      stock: Math.max(delta > 0 ? -Infinity : Math.min(0, Number(prod.stock || 0)), round3(Number(prod.stock || 0) + delta)),
       ...(stockForm.type === 'purchase' && unitCost > 0 ? { purchasePrice: unitCost } : {}),
     });
     await db.stockMovements.put({

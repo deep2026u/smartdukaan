@@ -89,7 +89,11 @@ export async function recordStockMovement(req, res, next) {
           {
             $set: {
               stock: {
-                $max: [0, { $round: [{ $add: [{ $ifNull: ['$stock', 0] }, quantityDelta] }, 3] }],
+                // Goods taken out stop at zero; goods coming in first fill what was sold without stock
+                $max: [
+                  quantityDelta > 0 ? -1e9 : { $min: [0, { $ifNull: ['$stock', 0] }] },
+                  { $round: [{ $add: [{ $ifNull: ['$stock', 0] }, quantityDelta] }, 3] },
+                ],
               },
               ...(type === 'purchase' && unitCost > 0 ? { purchasePrice: unitCost } : {}),
             },

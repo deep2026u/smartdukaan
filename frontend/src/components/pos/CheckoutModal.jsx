@@ -35,6 +35,8 @@ export default function CheckoutModal({
   const [cashTendered, setCashTendered] = useState('');
   const [upiConfirmed, setUpiConfirmed] = useState(false);
   const [splitCash, setSplitCash] = useState('');
+  const [paidNow, setPaidNow] = useState(''); // part paid at once on an Udhaar bill
+  const [paidNowBy, setPaidNowBy] = useState('cash');
   const [savedCustomers, setSavedCustomers] = useState([]);
 
   const grandTotal = totals?.grandTotal || 0;
@@ -44,6 +46,8 @@ export default function CheckoutModal({
       setMode('cash');
       setCashTendered(String(grandTotal));
       setUpiConfirmed(false);
+      setPaidNow('');
+      setPaidNowBy('cash');
       setSplitCash(String(Math.floor(grandTotal / 2)));
       db.customers.toArray().then(setSavedCustomers);
     }
@@ -56,9 +60,12 @@ export default function CheckoutModal({
   const splitCashNum = Math.min(grandTotal, Math.max(0, Number(splitCash) || 0));
   const splitUpiNum = Math.max(0, Math.round((grandTotal - splitCashNum) * 100) / 100);
 
+  const paidNowNum = Math.max(0, Math.round((Number(paidNow) || 0) * 100) / 100);
+  const restOnUdhaar = Math.max(0, Math.round((grandTotal - paidNowNum) * 100) / 100);
+
   const shopUpiId = String(shop?.upiId || '').trim();
   const upiUri = `upi://pay?pa=${encodeURIComponent(shopUpiId)}&pn=${encodeURIComponent(shop?.name || 'SmartDukaan')}&am=${
-    mode === 'split' ? splitUpiNum : grandTotal
+    mode === 'split' ? splitUpiNum : mode === 'udhaar' ? paidNowNum : grandTotal
   }&cu=INR`;
 
   const phoneDigits = (customer.phone || '').replace(/\D/g, '');
@@ -66,6 +73,16 @@ export default function CheckoutModal({
   const phoneUnfinished = phoneDigits.length > 0 && !hasValidPhone;
   const hasValidUdhaarCustomer =
     customer.name?.trim().length > 0 && hasValidPhone;
+
+  // Regular customers matching what is typed so far
+  const typedName = (customer.name || '').trim().toLowerCase();
+  const customerChoices = savedCustomers
+    .filter(
+      (c) =>
+        (!phoneDigits || String(c.phone || '').includes(phoneDigits.slice(-10))) &&
+        (!typedName || String(c.name || '').toLowerCase().includes(typedName))
+    )
+    .slice(0, 5);
 
   const canComplete =
     phoneUnfinished
@@ -77,7 +94,7 @@ export default function CheckoutModal({
           : mode === 'split'
             ? splitUpiNum === 0 || upiConfirmed
             : mode === 'udhaar'
-              ? hasValidUdhaarCustomer
+              ? hasValidUdhaarCustomer && restOnUdhaar > 0
               : true;
 
   function handleConfirm() {
@@ -102,10 +119,10 @@ export default function CheckoutModal({
               ? {
                   mode: 'udhaar',
                   status: 'credit',
-                  cashAmount: 0,
-                  upiAmount: 0,
+                  cashAmount: paidNowBy === 'cash' ? paidNowNum : 0,
+                  upiAmount: paidNowBy === 'upi' ? paidNowNum : 0,
                   cardAmount: 0,
-                  udhaarAmount: grandTotal,
+                  udhaarAmount: restOnUdhaar,
                 }
               : {
                   mode: 'split',
@@ -346,9 +363,53 @@ export default function CheckoutModal({
             <div className="space-y-3 rounded-2xl bg-amber-50/70 border border-amber-200 p-4 dark:bg-amber-950/30 dark:border-amber-900">
               <div className="flex items-center justify-between">
                 <p className="text-xs font-bold text-amber-900 dark:text-amber-200">
-                  {tr('{0} will be added to the customer\'s Udhaar', formatINR(grandTotal))}
+                  {tr('{0} will be added to the customer\'s Udhaar', formatINR(restOnUdhaar))}
                 </p>
               </div>
+              <div className="grid grid-cols-2 items-end gap-2.5">
+                <label className="block text-xs font-semibold text-amber-900 dark:text-amber-200">
+                  {tr('Paying now (₹), if any')}
+                  <input
+                    type="number"
+                    min={0}
+                    step="any"
+                    value={paidNow}
+                    onChange={(e) => setPaidNow(e.target.value)}
+                    placeholder="0"
+                    className="mt-1 w-full rounded-xl border border-amber-300 bg-white px-3 py-2 text-sm font-bold text-slate-900 dark:border-amber-800 dark:bg-slate-900 dark:text-white"
+                  />
+                </label>
+                <div className="grid grid-cols-2 gap-1 rounded-xl bg-white p-1 dark:bg-slate-900">
+                  {[
+                    { id: 'cash', label: tr('Cash') },
+                    { id: 'upi', label: tr('UPI') },
+                  ].map((o) => (
+                    <button
+                      key={o.id}
+                      type="button"
+                      onClick={() => setPaidNowBy(o.id)}
+                      className={`rounded-lg py-1.5 text-xs font-bold ${
+                        paidNowBy === o.id ? 'bg-amber-500 text-white' : 'text-slate-600 dark:text-slate-300'
+                      }`}
+                    >
+                      {o.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              {paidNowNum > 0 && paidNowBy === 'upi' && shopUpiId && restOnUdhaar > 0 && (
+                <div className="flex flex-col items-center gap-1">
+                  <div className="rounded-2xl border border-slate-200 bg-white p-3">
+                    <QRCodeSVG value={upiUri} size={120} />
+                  </div>
+                  <p className="text-xs font-semibold">{tr('Save the bill after {0} has come by UPI', formatINR(paidNowNum))}</p>
+                </div>
+              )}
+              {restOnUdhaar === 0 && (
+                <p className="text-xs font-semibold text-rose-600 dark:text-rose-400">
+                  {tr('This pays the whole bill. Choose Cash or UPI above instead.')}
+                </p>
+              )}
               {(() => {
                 const clean = customer.phone?.replace(/\D/g, '').slice(-10);
                 const matched = clean ? savedCustomers.find((c) => c.phone === clean) : null;
@@ -361,13 +422,13 @@ export default function CheckoutModal({
                 }
                 return null;
               })()}
-              {savedCustomers.length > 0 && (
+              {customerChoices.length > 0 && (
                 <div>
                   <p className="text-xs font-semibold text-amber-800/80 dark:text-amber-300 mb-1.5">
                     {tr('Or choose a customer:')}
                   </p>
                   <div className="flex flex-wrap gap-1.5">
-                    {savedCustomers.slice(0, 5).map((c) => (
+                    {customerChoices.map((c) => (
                       <button
                         key={c.id}
                         type="button"

@@ -44,6 +44,8 @@ export const authApi = {
 
 export const shopApi = {
   getProfile: () => api.get('/shop/profile'),
+  registerDevice: (deviceId, timeout) =>
+    api.post('/shop/device', { deviceId }, timeout ? { timeout } : undefined),
   updateProfile: (payload) => api.put('/shop/profile', payload),
 };
 

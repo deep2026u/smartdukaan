@@ -4,7 +4,7 @@ import { checkProductsFit } from '../utils/planAccess.js';
 import { badRequest, escapeRegex, isObjectId, productMatch, toAmount } from '../utils/validation.js';
 
 const TEXT_FIELDS = ['name', 'nameHi', 'sku', 'barcode', 'category', 'hsnCode', 'unit', 'emoji', 'imageUrl'];
-const NUMBER_FIELDS = ['purchasePrice', 'sellingPrice', 'mrp', 'gstPercent', 'stock', 'lowStockThreshold'];
+const NUMBER_FIELDS = ['purchasePrice', 'sellingPrice', 'mrp', 'gstPercent', 'lowStockThreshold'];
 const MAX_IMPORT = 5000;
 
 /** Keeps only known product fields, so a request can never set _id, businessId or timestamps. */
@@ -15,6 +15,11 @@ function pickProduct(user, body, { partial = false } = {}) {
   }
   for (const key of NUMBER_FIELDS) {
     if (body?.[key] !== undefined && body[key] !== null) data[key] = toAmount(body[key], key);
+  }
+  // Below zero when more was sold than had been entered
+  if (body?.stock !== undefined && body.stock !== null) {
+    data.stock = Number(body.stock);
+    if (!Number.isFinite(data.stock)) throw badRequest('stock must be a number');
   }
   // A cashier's app does not know the purchase price, so its 0 must not erase the real one
   if (!isOwner(user) && !data.purchasePrice) delete data.purchasePrice;

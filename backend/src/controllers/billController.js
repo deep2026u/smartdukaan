@@ -2,7 +2,8 @@ import Invoice from '../models/Invoice.js';
 import Product from '../models/Product.js';
 import Customer from '../models/Customer.js';
 import UdhaarTransaction from '../models/UdhaarTransaction.js';
-import { counterFilter, counterOf, isOwner } from '../utils/access.js';
+import { counterFilter, counterForNew, counterOf, hideBillCost, isOwner } from '../utils/access.js';
+import { checkBillSums, takeItemsOff } from '../utils/billMath.js';
 import { recordInvoiceNumbers } from '../utils/invoiceSeq.js';
 import { runInTransaction } from '../utils/transaction.js';
 import { billGate } from '../utils/planAccess.js';
@@ -29,7 +30,7 @@ export async function listBills(req, res, next) {
     const filter = { businessId: req.businessId, ...counterFilter(req.user) };
     if (!req.query.since) {
       const bills = await Invoice.find(filter).sort({ createdAt: -1 }).limit(200);
-      return res.json({ bills });
+      return res.json({ bills: bills.map((b) => hideBillCost(req.user, b)) });
     }
 
     const since = new Date(String(req.query.since));
@@ -42,7 +43,7 @@ export async function listBills(req, res, next) {
     const bills = await Invoice.find(filter).sort({ updatedAt: 1, _id: 1 }).limit(limit).lean();
     const last = bills[bills.length - 1];
     res.json({
-      bills,
+      bills: bills.map((b) => hideBillCost(req.user, b)),
       hasMore: bills.length === limit,
       cursor: last ? { since: last.updatedAt, afterId: last._id } : null,
     });
@@ -63,9 +64,8 @@ async function moveStock(businessId, items, direction, session) {
       [
         {
           $set: {
-            stock: {
-              $max: [0, { $round: [{ $add: [{ $ifNull: ['$stock', 0] }, qty * direction] }, 3] }],
-            },
+            // May go below zero: goods on the shelf can be sold before their stock is entered
+            stock: { $round: [{ $add: [{ $ifNull: ['$stock', 0] }, qty * direction] }, 3] },
           },
         },
       ],
@@ -81,11 +81,12 @@ function toInvoiceDoc(req, b) {
 
   const createdAt = b.createdAt ? new Date(b.createdAt) : new Date();
   const phone = cleanPhone(b.customer?.phone);
-  return {
+  const doc = {
     businessId: req.businessId,
     clientTxnId: String(b.clientTxnId),
     invoiceNumber: String(b.invoiceNumber),
-    counterCode: String(b.counterCode || 'C1'),
+    // Staff bills always count for their own counter, whatever the device says
+    counterCode: counterForNew(req.user, b.counterCode || 'C1'),
     cashierId: req.user.userId,
     customer: {
       name: String(b.customer?.name || '').trim() || 'Customer',
@@ -96,14 +97,42 @@ function toInvoiceDoc(req, b) {
     itemDiscountTotal: toAmount(b.itemDiscountTotal, 'Item discount'),
     billDiscountAmount: toAmount(b.billDiscountAmount, 'Bill discount'),
     gstTotal: toAmount(b.gstTotal, 'GST'),
+    ...(['inclusive', 'exclusive'].includes(b.gstMode) ? { gstMode: b.gstMode } : {}),
+    roundOff: Number(b.roundOff) || 0,
     grandTotal: toAmount(b.grandTotal, 'Grand total', NaN),
     payment: b.payment || {},
+    returns: Array.isArray(b.returns) ? b.returns.filter((r) => r?.returnId) : [],
     status: CLOSED_STATUSES.includes(b.status) ? b.status : 'completed',
     returnReason: String(b.returnReason || ''),
     ...(b.returnedAt ? { returnedAt: new Date(b.returnedAt) } : {}),
     clientCreatedAt: Number.isNaN(createdAt.getTime()) ? new Date() : createdAt,
     syncedAt: new Date(),
   };
+  checkBillSums(doc);
+  return doc;
+}
+
+/** Keeps today's purchase price on each item, so a later price change does not alter old profit. */
+async function stampCosts(req, doc, session) {
+  const ids = doc.items.filter((i) => !i.isManual && i.productId).map((i) => String(i.productId));
+  const products = ids.length
+    ? await Product.find({
+        businessId: req.businessId,
+        $or: [{ clientId: { $in: ids } }, { _id: { $in: ids.filter(isObjectId) } }],
+      })
+        .select('clientId purchasePrice sellingPrice')
+        .session(session)
+        .lean()
+    : [];
+  const byId = new Map(products.flatMap((p) => [[p.clientId, p], [String(p._id), p]]));
+  doc.items = doc.items.map(({ costPrice, ...item }) => {
+    const product = item.isManual ? null : byId.get(String(item.productId));
+    if (!isOwner(req.user) && product && Number(item.sellingPrice) < product.sellingPrice - 0.005) {
+      doc.priceAlert = true;
+    }
+    const cost = (isOwner(req.user) && Number(costPrice)) || product?.purchasePrice;
+    return cost > 0 ? { ...item, costPrice: cost } : item;
+  });
 }
 
 const mayReturn = (user, invoice) => isOwner(user) || invoice.counterCode === counterOf(user);
@@ -127,39 +156,96 @@ async function closeBill(invoice, { status, reason }, session) {
 
   await moveStock(bill.businessId, bill.items, 1, session);
 
-  const credit = round2(udhaarOnBill(bill));
+  await giveBackUdhaar(
+    bill,
+    round2(udhaarOnBill(bill)),
+    { clientTxnId: `return:${bill.clientTxnId}`, note: `Bill ${bill.invoiceNumber} ${nextStatus}` },
+    session
+  );
+  return bill;
+}
+
+/** Lowers what a customer owes because goods came back, with an entry in their khata. */
+async function giveBackUdhaar(bill, amount, { clientTxnId, note }, session) {
   const phone = cleanPhone(bill.customer?.phone);
-  if (credit > 0 && phone) {
-    const customer = await Customer.findOneAndUpdate(
-      { businessId: bill.businessId, phone },
-      { $inc: { udhaarBalance: -credit } },
+  if (!(amount > 0) || !phone) return;
+  const customer = await Customer.findOneAndUpdate(
+    { businessId: bill.businessId, phone },
+    { $inc: { udhaarBalance: -amount } },
+    { returnDocument: 'after', session }
+  );
+  if (!customer) return;
+  await UdhaarTransaction.create(
+    [
+      {
+        businessId: bill.businessId,
+        customerId: customer._id,
+        clientTxnId,
+        type: 'payment',
+        amount,
+        mode: 'return_reversal',
+        counterCode: bill.counterCode,
+        note,
+      },
+    ],
+    { session }
+  );
+}
+
+/** Takes returned items off a saved bill, once per returnId: totals, stock and Udhaar move together. */
+async function returnItems(invoiceId, sent, session) {
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    const bill = await Invoice.findById(invoiceId).session(session);
+    if (bill.status !== 'completed' || bill.returns.some((r) => r.returnId === String(sent.returnId))) return;
+    const plain = bill.toObject();
+    const result = takeItemsOff(plain, sent.items);
+    if (!result) return; // another device already took these items back
+    if (result.all) {
+      await closeBill(bill, { status: 'returned', reason: sent.reason }, session);
+      return;
+    }
+    const at = new Date(sent.at);
+    const entry = {
+      returnId: String(sent.returnId),
+      items: result.items,
+      refund: result.refund,
+      back: result.back,
+      reason: String(sent.reason || 'Customer return').slice(0, 200),
+      at: Number.isNaN(at.getTime()) ? new Date() : at,
+    };
+    const saved = await Invoice.findOneAndUpdate(
+      { _id: invoiceId, status: 'completed', updatedAt: plain.updatedAt, 'returns.returnId': { $ne: entry.returnId } },
+      { $set: result.changes, $push: { returns: entry } },
       { returnDocument: 'after', session }
     );
-    if (customer) {
-      await UdhaarTransaction.create(
-        [
-          {
-            businessId: bill.businessId,
-            customerId: customer._id,
-            clientTxnId: `return:${bill.clientTxnId}`,
-            type: 'payment',
-            amount: credit,
-            mode: 'return_reversal',
-            counterCode: bill.counterCode,
-            note: `Bill ${bill.invoiceNumber} ${nextStatus}`,
-          },
-        ],
-        { session }
-      );
-    }
+    if (!saved) continue; // changed meanwhile: work it out again
+    await moveStock(saved.businessId, result.items, 1, session);
+    await giveBackUdhaar(
+      saved,
+      result.back.udhaar,
+      {
+        clientTxnId: `return:${saved.clientTxnId}:${entry.returnId}`,
+        note: `Items returned from bill ${saved.invoiceNumber}`,
+      },
+      session
+    );
+    return;
   }
-  return bill;
+  throw new Error('Bill kept changing while items were returned');
 }
 
 async function saveBill(req, b, session, checkPlan) {
   const clientTxnId = String(b.clientTxnId);
   const existing = await Invoice.findOne({ businessId: req.businessId, clientTxnId }).session(session);
   if (existing) {
+    const known = new Set(existing.returns.map((r) => r.returnId));
+    const newReturns = (Array.isArray(b.returns) ? b.returns : []).filter(
+      (r) => r?.returnId && !known.has(String(r.returnId))
+    );
+    if (newReturns.length && existing.status === 'completed') {
+      if (!mayReturn(req.user, existing)) throw badRequest(NOT_YOUR_COUNTER);
+      for (const r of newReturns) await returnItems(existing._id, r, session);
+    }
     // The bill was returned on a device that was offline at the time
     if (existing.status === 'completed' && CLOSED_STATUSES.includes(b.status)) {
       if (!mayReturn(req.user, existing)) throw badRequest(NOT_YOUR_COUNTER);
@@ -170,6 +256,7 @@ async function saveBill(req, b, session, checkPlan) {
 
   const doc = toInvoiceDoc(req, b);
   checkPlan(doc.clientCreatedAt);
+  await stampCosts(req, doc, session);
   const [invoice] = await Invoice.create([doc], { session });
 
   // Made and returned before it ever synced: nothing left the shop, nothing is owed
@@ -280,7 +367,7 @@ export async function returnBill(req, res, next) {
       closeBill(invoice, { status: req.body?.status, reason: req.body?.reason }, session)
     );
     if (!bill) return res.status(400).json({ message: 'Bill is already returned or cancelled' });
-    res.json({ bill });
+    res.json({ bill: hideBillCost(req.user, bill) });
   } catch (err) {
     next(err);
   }

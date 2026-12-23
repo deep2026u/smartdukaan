@@ -16,6 +16,9 @@ const shopSchema = new mongoose.Schema(
     // Last used bill number per year and series, e.g. { 2026: { C1: 41 } }
     invoiceSeqs: { type: mongoose.Schema.Types.Mixed },
     invoiceSeqsReady: { type: Boolean, default: false },
+    // Each phone or browser gets its own number, used in its bill numbers
+    deviceSeq: { type: Number, default: 0 },
+    devices: { type: [{ _id: false, id: String, no: Number }], default: [], select: false },
     setupCompleted: { type: Boolean, default: false },
     // Invoice & GST preferences (only what owner sets)
     paperSize: { type: String, enum: ['80mm', '58mm'], default: '80mm' },
@@ -25,6 +28,7 @@ const shopSchema = new mongoose.Schema(
     gstEnabled: { type: Boolean, default: false },
     gstMode: { type: String, enum: ['inclusive', 'exclusive'], default: 'inclusive' },
     defaultGstPercent: { type: Number, default: 0 },
+    roundOffBills: { type: Boolean, default: true },
     stateName: { type: String, default: '' },
     // MVP 3 Subscription & Trial fields
     // 'trial' or the lowercase code of a SubscriptionPlan. The super admin can add plans.
