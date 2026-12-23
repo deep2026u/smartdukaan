@@ -30,6 +30,7 @@ import {
   LogOut,
 } from 'lucide-react-native';
 import { confirmLogout, useAppStore } from '../store/useAppStore';
+import { formatPlanDate, planState } from '../utils/plan';
 import { PRODUCT_CATEGORIES } from '../utils/demoData';
 import { Alert, openLink } from '../utils/dialogs';
 import {
@@ -43,14 +44,28 @@ import {
 
 const BLANK = { id: 'blank' }; // fills the second column when the last row has one product
 
+const PLAN_NOTICE = {
+  soon: (shop) => `Your plan ends on ${formatPlanDate(shop.planAccess.endsAt)}. Renew it in the web app.`,
+  grace: (shop) =>
+    `Your plan has ended. New bills stop on ${formatPlanDate(shop.planAccess.stopsAt)}. Renew it in the web app.`,
+  ended: (_shop, isOwner) =>
+    isOwner
+      ? 'Your plan has ended, so new bills are stopped. Choose a plan in the web app under Settings, Plan. Your data is safe.'
+      : 'The shop plan has ended, so new bills are stopped. Please tell the owner.',
+};
+
 export default function PosScreen() {
   const products = useAppStore((s) => s.products);
   const shop = useAppStore((s) => s.shop);
   const user = useAppStore((s) => s.user);
   const customers = useAppStore((s) => s.customers);
   const createBill = useAppStore((s) => s.createBill);
+  const refreshShop = useAppStore((s) => s.refreshShop);
   const findProductByBarcode = useAppStore((s) => s.findProductByBarcode);
-  const canBill = (user?.role || 'owner') === 'owner' || user?.permissions?.canBill !== false;
+  const isOwner = (user?.role || 'owner') === 'owner';
+  const canBill = isOwner || user?.permissions?.canBill !== false;
+  const plan = planState(shop);
+  const planNotice = plan && (isOwner || plan === 'ended') ? PLAN_NOTICE[plan](shop, isOwner) : '';
   const saving = useRef(false); // blocks a second tap before React re-renders
 
   const [search, setSearch] = useState('');
@@ -332,6 +347,11 @@ export default function PosScreen() {
     saving.current = true;
     let bill;
     try {
+      // The shop may have renewed since this phone last asked
+      if (planState(shop) === 'ended' && planState(await refreshShop().catch(() => shop)) === 'ended') {
+        Alert.alert('Plan Ended', PLAN_NOTICE.ended(shop, isOwner));
+        return;
+      }
       bill = await createBill({
         items: totals.items,
         customer: { name: custName.trim(), phone: custPhone.trim() },
@@ -406,6 +426,10 @@ export default function PosScreen() {
             </TouchableOpacity>
           )}
         </View>
+
+        {planNotice && (
+          <Text style={[styles.planNotice, plan === 'ended' && styles.planEnded]}>{planNotice}</Text>
+        )}
 
         <ScrollView
           horizontal
@@ -927,6 +951,16 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  planNotice: {
+    marginTop: 10,
+    padding: 10,
+    borderRadius: 12,
+    backgroundColor: '#fef3c7',
+    color: '#78350f',
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  planEnded: { backgroundColor: '#e11d48', color: '#ffffff' },
   catScroll: { marginTop: 10 },
   catPill: {
     paddingHorizontal: 14,

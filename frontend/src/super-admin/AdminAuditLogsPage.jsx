@@ -8,13 +8,19 @@ export default function AdminAuditLogsPage() {
   const [items, setItems] = useState([]);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
+  const [targetType, setTargetType] = useState('');
+  const [error, setError] = useState('');
 
   useEffect(() => {
-    superAdminApi.listAuditLogs({ page, limit: 30 }).then(({ data }) => {
-      setItems(data.items || []);
-      setTotal(data.total || 0);
-    });
-  }, [page]);
+    superAdminApi
+      .listAuditLogs({ page, limit: 30, targetType })
+      .then(({ data }) => {
+        setItems(data.items || []);
+        setTotal(data.total || 0);
+        setError('');
+      })
+      .catch(() => setError('Could not load the audit log. Check your internet.'));
+  }, [page, targetType]);
 
   return (
     <div className="space-y-4 max-w-6xl mx-auto">
@@ -24,6 +30,22 @@ export default function AdminAuditLogsPage() {
         </h1>
         <p className="text-xs text-slate-500">Immutable record of all administrative actions and logins</p>
       </div>
+
+      <select
+        aria-label="Show"
+        value={targetType}
+        onChange={(e) => {
+          setPage(1);
+          setTargetType(e.target.value);
+        }}
+        className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold dark:border-slate-700 dark:bg-slate-900"
+      >
+        <option value="">Everything</option>
+        {['shop', 'user', 'plan', 'payment', 'ticket', 'announcement', 'settings', 'auth'].map((t) => (
+          <option key={t} value={t}>{t === 'auth' ? 'sign-ins' : t}</option>
+        ))}
+      </select>
+      {error && <p role="alert" className="text-xs font-bold text-rose-600">{error}</p>}
 
       <div className="rounded-2xl border border-slate-200 bg-white divide-y divide-slate-100 shadow-xs dark:border-slate-800 dark:bg-slate-900 dark:divide-slate-800">
         {items.length === 0 ? (

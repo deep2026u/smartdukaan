@@ -31,9 +31,11 @@ let localVersion = 0;
 
 /** One all-or-nothing change to the data on this phone. */
 async function change(task) {
-  const result = await store.atomic(task);
-  localVersion += 1;
-  return result;
+  return store.atomic(async () => {
+    const result = await task();
+    localVersion += 1; // before the next atomic step can look at it
+    return result;
+  });
 }
 
 async function pendingWork() {

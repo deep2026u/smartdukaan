@@ -81,8 +81,25 @@ All paths start with `/api`. Send `Authorization: Bearer <token>`. Errors look l
 | `/staff` | Owner |
 | `GET /salary?month=YYYY-MM`, `PUT /salary/:staffId/rate`, `PUT /salary/:staffId/attendance`, `POST /salary/:staffId/entries`, `DELETE /salary/entries/:id` | Owner |
 | `GET /subscription` · `POST /subscription/upgrade` | Owner |
+| `GET /support/contact` | Public |
+| `GET /support/inbox` · `POST /support/tickets` · `POST /support/tickets/:id/reply` | Owner |
 | `/admin/*` | Super admin token |
 | `GET /health` | Public |
+
+Plans and prices:
+
+- The `SubscriptionPlan` collection is the only source of plan names and prices. `backend/src/utils/plans.js` holds the shared rules and fills an empty database once.
+- `POST /subscription/upgrade` takes `planId`, `billingCycle` (`monthly` or `annual`) and the `amount` shown to the owner. A different current price returns 409 `PRICE_CHANGED`. The server always sets the amount.
+- `starter` and `pro`, sent by old web pages, mean `BASIC` and `PREMIUM`.
+- Payment status can go pending → successful or failed, failed → successful, successful → refunded. Payment and shop are saved in one transaction.
+- Dashboard MRR is what each running shop last paid for its current plan, with a yearly payment divided by 12.
+
+When a plan ends:
+
+- `backend/src/utils/planAccess.js` holds the rules. New bills stop at the plan's end plus `planGraceDays`, unless `stopWhenPlanEnds` is off.
+- Every shop sent to the apps carries `planAccess` (`endsAt`, `stopsAt`, `limits`), so the rule also works offline.
+- `/bills/sync` reports a refused bill in `failed`; the device keeps it and it uploads after renewal. Bills made before the stop are accepted for 7 more days. Returns are always accepted.
+- Over a plan limit, staff and product requests get 403 `PLAN_LIMIT`.
 
 Paging:
 

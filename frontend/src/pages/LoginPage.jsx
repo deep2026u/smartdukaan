@@ -7,6 +7,7 @@ import { loginSuccess, setShopProfile } from '../store/authSlice';
 import { showToast, toggleLang } from '../store/uiSlice';
 import { DEFAULT_SHOP, SHOP_ROW_ID, db, prepareDeviceForShop, pullLatestFromCloud } from '../services/db';
 import { authApi } from '../services/api';
+import SupportContact from '../components/common/SupportContact';
 import { tr } from '../utils/i18n';
 
 export default function LoginPage() {
@@ -452,6 +453,9 @@ export default function LoginPage() {
             </form>
           )}
         </motion.div>
+        <div className="mt-4">
+          <SupportContact />
+        </div>
       </div>
     </div>
   );

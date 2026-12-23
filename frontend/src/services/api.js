@@ -90,6 +90,13 @@ export const subscriptionApi = {
   upgrade: (payload) => api.post('/subscription/upgrade', payload),
 };
 
+export const supportApi = {
+  contact: () => api.get('/support/contact'),
+  inbox: () => api.get('/support/inbox'),
+  create: (payload) => api.post('/support/tickets', payload),
+  reply: (id, message) => api.post(`/support/tickets/${id}/reply`, { message }),
+};
+
 export const inventoryApi = {
   listSuppliers: () => api.get('/inventory/suppliers'),
   createSupplier: (payload) => api.post('/inventory/suppliers', payload),

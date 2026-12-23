@@ -37,6 +37,8 @@ import { countPending, pullLatestFromCloud, syncPendingBillsToServer } from '../
 import { setShopProfile, logout } from '../store/authSlice';
 import { tr } from '../utils/i18n';
 import HelpModal from '../components/common/HelpModal';
+import PlanBanner from '../components/common/PlanBanner';
+import { useShopUpdates } from '../services/shopUpdates';
 
 export default function AppLayout() {
   const dispatch = useDispatch();
@@ -46,9 +48,10 @@ export default function AppLayout() {
 
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
-  const [helpOpen, setHelpOpen] = useState(false);
+  const [help, setHelp] = useState(null); // { messages } while open
   const isOwner = (user?.role || 'owner') === 'owner';
   const perms = user?.permissions || {};
+  const { inbox, unread, markSeen, loadInbox } = useShopUpdates({ shop, isOwner, isOnline });
 
   const can = (key) => isOwner || Boolean(perms[key]);
   const link = {
@@ -356,12 +359,23 @@ export default function AppLayout() {
 
                             <button
                               type="button"
-                              onClick={() => setHelpOpen(true)}
-                              className="flex h-8 items-center gap-1 rounded-xl bg-white/10 px-2 text-xs font-bold text-white hover:bg-white/20 transition"
+                              onClick={() => {
+                                setHelp({ messages: unread > 0 });
+                                markSeen();
+                              }}
+                              className="relative flex h-8 items-center gap-1 rounded-xl bg-white/10 px-2 text-xs font-bold text-white hover:bg-white/20 transition"
                               title={tr('Help')}
                             >
                               <CircleHelp className="h-4 w-4 text-emerald-100" />
                               <span className="hidden sm:inline">{tr('Help')}</span>
+                              {unread > 0 && (
+                                <span
+                                  aria-label={tr('{0} new messages', unread)}
+                                  className="absolute -right-1 -top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-rose-500 px-1 text-[11px] font-extrabold"
+                                >
+                                  {unread}
+                                </span>
+                              )}
                             </button>
 
                             <div className="hidden sm:flex items-center gap-2.5 pl-2 border-l border-white/15">
@@ -393,6 +407,7 @@ export default function AppLayout() {
                         </header>
 
                         {/* Main Page Outlet */}
+                        <PlanBanner shop={shop} isOwner={isOwner} />
                         <main className="flex-1 pb-20 md:pb-4">
                           <Outlet />
                         </main>
@@ -431,7 +446,15 @@ export default function AppLayout() {
                             <span>{tr('More')}</span>
                           </button>
                         </nav>
-                        {helpOpen && <HelpModal shop={shop} onClose={() => setHelpOpen(false)} />}
+                        {help && (
+                          <HelpModal
+                            shop={shop}
+                            inbox={inbox}
+                            reloadInbox={loadInbox}
+                            startOnMessages={help.messages}
+                            onClose={() => setHelp(null)}
+                          />
+                        )}
                       </div>
                     </div>
                     );

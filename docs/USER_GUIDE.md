@@ -102,7 +102,22 @@ Owners can write down money spent, or cash put into the drawer, under **Cash & E
 
 ## Upgrading the plan
 
-Choosing a plan sends a request. It becomes active when SmartDukaan confirms your payment.
+Open **Settings → Plan**. It shows your plan, the day it ends, and the plans you can buy with today's monthly and yearly prices.
+
+Choosing a plan sends a request for that price. It becomes active when SmartDukaan confirms your payment. If the price changes later, your open request keeps the price you chose.
+
+- **Renewing the same plan** adds the new days to the days you have left.
+- **Moving to another plan** keeps the value of the days left. For example, 30 days left on a ₹299 plan become about 15 days on a ₹599 plan, added to the period you paid for.
+
+### When a trial or plan ends
+
+The app warns you five days before. After the end you have 7 more days (SmartDukaan can change this). Then new bills and new staff stop until you renew. You can still see everything, take Udhaar payments, return bills and download a backup. Bills that could not upload stay on the device and go up after you renew.
+
+A plan also limits staff, counters and products. At the limit you cannot add more until you choose a bigger plan. A free trial has no limits.
+
+## Getting help from SmartDukaan
+
+Tap **Help** at the top. Owners can read messages from SmartDukaan there, send a request and read the answer. A red number means something new.
 
 ## Platform admin
 
@@ -110,10 +125,13 @@ Sign in at `/super-admin/login`.
 
 | Page | Use it to |
 | --- | --- |
-| Shops | View shops; approve, suspend or reactivate them; assign plans |
-| Users | Suspend people, or use **Reset Password** to issue a temporary password |
-| Payments | Mark an upgrade request **Payment Received** (this starts the plan) or reject it |
-| Settings | Turn registrations on or off, require approval, set trial length |
+| Shops | View shops; **Approve** or **Reject** a new shop, suspend or reactivate one; give a plan by hand (no payment is recorded) |
+| Users | Suspend a person (the shop owner cannot undo it), or use **Reset Password** to issue a temporary password |
+| Subscriptions & Plans | Set plan names and monthly and yearly prices, add a plan, or stop selling one. Owners see changes the next time they open the Plan page |
+| Payments | Mark an upgrade request **Payment Received** (this starts the plan) or reject it. **Refund** takes back the plan time that payment gave; send the money yourself |
+| Support Tickets | Answer requests that owners send from **Help** |
+| Announcements | Send a message to all shops, one plan, a place or chosen shops; remove it again |
+| Platform Settings | Support phone and email, trial length, extra days after a plan ends, new registrations and approval |
 | Audit logs | See what admins did |
 
 Before resetting an owner's password, confirm you are really speaking to the owner, for example by calling the registered number.

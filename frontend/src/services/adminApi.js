@@ -40,6 +40,7 @@ export const superAdminAuth = {
 };
 
 export const superAdminApi = {
+  getWaiting: () => adminApi.get('/waiting'),
   getDashboard: (params) => adminApi.get('/dashboard', { params }),
   globalSearch: (q, limit = 10) => adminApi.get('/search', { params: { q, limit } }),
   listShops: (params) => adminApi.get('/shops', { params }),
@@ -57,6 +58,7 @@ export const superAdminApi = {
   updateTicket: (id, payload) => adminApi.patch(`/tickets/${id}`, payload),
   listAnnouncements: () => adminApi.get('/announcements'),
   createAnnouncement: (payload) => adminApi.post('/announcements', payload),
+  deleteAnnouncement: (id) => adminApi.delete(`/announcements/${id}`),
   listAuditLogs: (params) => adminApi.get('/audit-logs', { params }),
   getSettings: () => adminApi.get('/settings'),
   updateSettings: (payload) => adminApi.put('/settings', payload),

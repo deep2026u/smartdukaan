@@ -1,9 +1,16 @@
 import { useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { Search, Download, Eye, Ban, CheckCircle2 } from 'lucide-react';
 import { superAdminApi } from '../services/adminApi';
 import { formatDateTime } from '../utils/formatters';
 import Pagination from '../components/common/Pagination';
+import { downloadCsv, errorText, loadAll } from './csv';
+
+/** One word for where the shop stands. The plan's end date counts, not only the saved status. */
+export const shopState = (s) =>
+  s.planOver && !['suspended', 'pending'].includes(s.subscriptionStatus) ? 'expired' : s.subscriptionStatus;
+
+const LABEL = { pending: 'waiting for approval', expired: 'plan ended' };
 
 const STATUS_BADGE = {
   active: 'bg-emerald-50 text-emerald-700',
@@ -19,9 +26,16 @@ export default function AdminShopsPage() {
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
   const [search, setSearch] = useState('');
-  const [status, setStatus] = useState('');
+  const [params] = useSearchParams();
+  const [status, setStatus] = useState(params.get('status') || '');
+  const [error, setError] = useState('');
   const [plan, setPlan] = useState('');
   const [loading, setLoading] = useState(false);
+  const [plans, setPlans] = useState([]);
+
+  useEffect(() => {
+    superAdminApi.listPlans().then(({ data }) => setPlans(data.plans || [])).catch(() => {});
+  }, []);
 
   async function loadShops(targetPage = page) {
     setLoading(true);
@@ -35,6 +49,9 @@ export default function AdminShopsPage() {
       });
       setItems(data.items || []);
       setTotal(data.total || 0);
+      setError('');
+    } catch (err) {
+      setError(errorText(err, 'Could not load shops. Check your internet.'));
     } finally {
       setLoading(false);
     }
@@ -45,37 +62,49 @@ export default function AdminShopsPage() {
     return () => clearTimeout(t);
   }, [page, search, status, plan]);
 
-  async function toggleStatus(shop) {
-    const next = shop.subscriptionStatus === 'suspended' ? 'active' : 'suspended';
-    if (!window.confirm(`${next === 'suspended' ? 'Suspend' : 'Reactivate'} ${shop.name}? Business data will be preserved.`)) {
-      return;
+  async function setShopStatus(shop, next) {
+    const question = {
+      suspended:
+        shop.subscriptionStatus === 'pending'
+          ? `Reject ${shop.name}? They will not be able to sign in.`
+          : `Suspend ${shop.name}? Everyone in this shop is signed out. Their data is kept.`,
+      active:
+        shop.subscriptionStatus === 'pending'
+          ? `Approve ${shop.name}? They can sign in, and their free trial starts now.`
+          : `Reactivate ${shop.name}?`,
+    }[next];
+    if (!window.confirm(question)) return;
+    try {
+      await superAdminApi.updateShopStatus(shop.businessId, { status: next });
+      window.dispatchEvent(new Event('sd:admin-changed'));
+    } catch (err) {
+      window.alert(errorText(err, 'Not saved. Please try again.'));
     }
-    await superAdminApi.updateShopStatus(shop.businessId, { status: next });
     loadShops(page);
   }
 
-  function exportCsv() {
-    const headers = ['Shop Name', 'Owner', 'Mobile', 'Email', 'City', 'State', 'GSTIN', 'Plan', 'Status', 'Registered'];
-    const rows = items.map((s) => [
-      s.name,
-      s.ownerName,
-      s.ownerPhone,
-      s.ownerEmail,
-      s.city || '',
-      s.stateName || '',
-      s.gstin || '',
-      s.plan,
-      s.subscriptionStatus,
-      s.createdAt,
-    ]);
-    const csv = [headers, ...rows].map((r) => r.map((v) => `"${String(v ?? '').replace(/"/g, '""')}"`).join(',')).join('\n');
-    const blob = new Blob([csv], { type: 'text/csv' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = 'smartdukaan-shops.csv';
-    a.click();
-    URL.revokeObjectURL(url);
+  async function exportCsv() {
+    try {
+      const all = await loadAll((paging) => superAdminApi.listShops({ ...paging, search, status, plan }));
+      downloadCsv(
+        'smartdukaan-shops.csv',
+        ['Shop Name', 'Owner', 'Mobile', 'Email', 'City', 'State', 'GSTIN', 'Plan', 'Status', 'Registered'],
+        all.map((s) => [
+          s.name,
+          s.ownerName,
+          s.ownerPhone,
+          s.ownerEmail,
+          s.city,
+          s.stateName,
+          s.gstin,
+          s.plan,
+          LABEL[shopState(s)] || shopState(s),
+          s.createdAt,
+        ])
+      );
+    } catch (err) {
+      setError(errorText(err, 'Could not export. Please try again.'));
+    }
   }
 
   return (
@@ -122,8 +151,8 @@ export default function AdminShopsPage() {
           <option value="">All Status</option>
           <option value="active">Active</option>
           <option value="suspended">Suspended</option>
-          <option value="expired">Expired</option>
-          <option value="pending">Pending</option>
+          <option value="expired">Plan ended</option>
+          <option value="pending">Waiting for approval</option>
         </select>
         <select
           value={plan}
@@ -135,12 +164,13 @@ export default function AdminShopsPage() {
         >
           <option value="">All Plans</option>
           <option value="trial">Trial</option>
-          <option value="free">Free</option>
-          <option value="basic">Basic</option>
-          <option value="premium">Premium</option>
-          <option value="enterprise">Enterprise</option>
+          {plans.map((p) => (
+            <option key={p.code} value={p.code.toLowerCase()}>{p.name}</option>
+          ))}
         </select>
       </div>
+
+      {error && <p role="alert" className="text-xs font-bold text-rose-600">{error}</p>}
 
       <div className="rounded-2xl border border-slate-200 bg-white overflow-x-auto shadow-xs dark:border-slate-800 dark:bg-slate-900">
         <table className="w-full text-left text-xs">
@@ -175,8 +205,8 @@ export default function AdminShopsPage() {
                   <td className="px-4 py-3">{s.gstin ? 'Registered' : 'No'}</td>
                   <td className="px-4 py-3 uppercase font-bold text-[#064E43] dark:text-[#0D9F83]">{s.plan}</td>
                   <td className="px-4 py-3">
-                    <span className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold uppercase ${STATUS_BADGE[s.subscriptionStatus] || 'bg-slate-100'}`}>
-                      {s.subscriptionStatus}
+                    <span className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold uppercase ${STATUS_BADGE[shopState(s)] || 'bg-slate-100'}`}>
+                      {LABEL[shopState(s)] || shopState(s)}
                     </span>
                   </td>
                   <td className="px-4 py-3 text-slate-500 whitespace-nowrap">{formatDateTime(s.createdAt)}</td>
@@ -188,21 +218,26 @@ export default function AdminShopsPage() {
                       <Eye className="h-3.5 w-3.5" />
                       View
                     </Link>
-                    <button
-                      type="button"
-                      onClick={() => toggleStatus(s)}
-                      className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-bold ${
-                        s.subscriptionStatus === 'suspended'
-                          ? 'bg-emerald-50 text-emerald-700'
-                          : 'bg-rose-50 text-rose-700'
-                      }`}
-                    >
-                      {s.subscriptionStatus === 'suspended' ? (
-                        <><CheckCircle2 className="h-3.5 w-3.5" /> Activate</>
-                      ) : (
-                        <><Ban className="h-3.5 w-3.5" /> Suspend</>
-                      )}
-                    </button>
+                    {['suspended', 'pending'].includes(s.subscriptionStatus) && (
+                      <button
+                        type="button"
+                        onClick={() => setShopStatus(s, 'active')}
+                        className="inline-flex items-center gap-1 rounded-lg bg-emerald-50 px-2.5 py-1 text-[11px] font-bold text-emerald-700"
+                      >
+                        <CheckCircle2 className="h-3.5 w-3.5" />
+                        {s.subscriptionStatus === 'pending' ? 'Approve' : 'Activate'}
+                      </button>
+                    )}
+                    {s.subscriptionStatus !== 'suspended' && (
+                      <button
+                        type="button"
+                        onClick={() => setShopStatus(s, 'suspended')}
+                        className="inline-flex items-center gap-1 rounded-lg bg-rose-50 px-2.5 py-1 text-[11px] font-bold text-rose-700"
+                      >
+                        <Ban className="h-3.5 w-3.5" />
+                        {s.subscriptionStatus === 'pending' ? 'Reject' : 'Suspend'}
+                      </button>
+                    )}
                   </td>
                 </tr>
               ))

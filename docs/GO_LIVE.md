@@ -31,6 +31,7 @@ On the live system, with a test shop:
 - [ ] Sign in as a cashier and check that they see only their own counter, and no profit
 - [ ] Install the APK on a real phone; try the camera scanner and an offline bill
 - [ ] Reset an owner's password from Super Admin
+- [ ] In Super Admin → Platform Settings, enter the support phone and email and turn on showing them to shops
 - [ ] Run one shop for a few days before inviting others
 
 ## Known limits
@@ -41,7 +42,6 @@ On the live system, with a test shop:
 | --- | --- |
 | No SMS provider | Owners cannot reset their own password; support must do it |
 | No payment gateway | Plan payments are collected and approved by hand |
-| Trial expiry and plan limits are not enforced | A shop can keep using an expired trial |
 | `SD-OWNER-2026-0001` is 18 characters | GST invoice numbers may have at most 16. Have your accountant confirm, then shorten the series for GST-registered shops |
 | Products saved with 12% or 28% GST | These rates ended on 22 September 2025. The app keeps them until you edit the product; ask your accountant for the right rate |
 | The mobile app is in English only | Hindi is in the web app |
@@ -50,8 +50,8 @@ On the live system, with a test shop:
 
 - Returns are for whole bills only.
 - Receipts are not a complete GST tax invoice for every case, such as inter-state sales. Have an accountant check them.
-- Shops cannot see platform announcements or open support tickets yet; those pages exist only for the admin.
-- The admin `sessionTimeoutHours` setting does nothing yet. Admin sessions last 12 hours.
+- Announcements and support requests are in the web app only, not in the mobile app.
+- Mobile app 1.3.0 and older do not say in advance that a plan has ended. The server still refuses the bills, and they stay on the phone until the shop renews.
 - Sign-in rate limits are kept in memory, so on Vercel each instance counts separately.
 - Vercel does not support the live-update socket. The apps do not need it.
 - On mobile, shop details and the UPI ID can only be viewed; edit them in the web app.

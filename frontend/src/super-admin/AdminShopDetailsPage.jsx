@@ -3,6 +3,8 @@ import { Link, useParams } from 'react-router-dom';
 import { ArrowLeft, Store, Users, CreditCard, ScrollText } from 'lucide-react';
 import { superAdminApi } from '../services/adminApi';
 import { formatDateTime, formatINR } from '../utils/formatters';
+import { errorText } from './csv';
+import { shopState } from './AdminShopsPage';
 
 export default function AdminShopDetailsPage() {
   const { businessId } = useParams();
@@ -10,37 +12,69 @@ export default function AdminShopDetailsPage() {
   const [planCode, setPlanCode] = useState('basic');
   const [durationDays, setDurationDays] = useState(30);
   const [saving, setSaving] = useState(false);
+  const [plans, setPlans] = useState([]);
+  const [message, setMessage] = useState('');
 
   async function load() {
-    const res = await superAdminApi.getShopDetails(businessId);
-    setData(res.data);
-    setPlanCode(res.data.shop?.plan || 'basic');
+    try {
+      const res = await superAdminApi.getShopDetails(businessId);
+      setData(res.data);
+      setPlanCode(res.data.shop?.plan || 'basic');
+    } catch (err) {
+      setMessage(errorText(err, 'Could not load this shop. Check your internet.'));
+    }
   }
 
   useEffect(() => {
     load();
+    superAdminApi
+      .listPlans()
+      .then(({ data: d }) => setPlans(d.plans || []))
+      .catch(() => setMessage('Could not load plans. Refresh the page.'));
   }, [businessId]);
 
   async function handleAssignPlan(e) {
     e.preventDefault();
     setSaving(true);
+    setMessage('');
     try {
       await superAdminApi.assignSubscription(businessId, {
         planCode,
         durationDays: Number(durationDays) || 30,
-        status: 'active',
       });
       await load();
+      setMessage('Plan updated.');
+    } catch (err) {
+      setMessage(err.response?.data?.message || 'Plan not updated. Please try again.');
     } finally {
       setSaving(false);
     }
   }
 
-  if (!data) {
-    return <p className="text-xs text-slate-500 p-6">Loading shop details...</p>;
+  async function setStatus(status) {
+    if (!window.confirm(`${status === 'active' ? 'Let this shop sign in' : 'Stop this shop and sign everyone out'}?`)) return;
+    setMessage('');
+    try {
+      await superAdminApi.updateShopStatus(businessId, { status });
+      window.dispatchEvent(new Event('sd:admin-changed'));
+      await load();
+    } catch (err) {
+      setMessage(errorText(err, 'Not saved. Please try again.'));
+    }
   }
 
-  const { shop, owner, staffCount, payments, auditLogs } = data;
+  if (!data) {
+    return <p className="text-xs text-slate-500 p-6">{message || 'Loading shop details...'}</p>;
+  }
+
+  const { shop, owner, staffCount, payments, auditLogs, access, usage } = data;
+  const state = shopState(shop);
+  const blocked = ['suspended', 'pending'].includes(state);
+  const uses = [
+    ['Staff', usage.staff, access.limits.maxStaff],
+    ['Counters', usage.counters, access.limits.maxCounters],
+    ['Products', usage.products, access.limits.maxProducts],
+  ];
 
   return (
     <div className="space-y-5 max-w-6xl mx-auto">
@@ -63,9 +97,21 @@ export default function AdminShopDetailsPage() {
               ID: {shop.businessId} • Registered {formatDateTime(shop.createdAt)}
             </p>
           </div>
-          <span className="rounded-full bg-emerald-50 px-3 py-1 text-xs font-extrabold uppercase text-emerald-700 self-start">
-            {shop.plan} • {shop.subscriptionStatus}
-          </span>
+          <div className="flex flex-wrap items-center gap-2 self-start">
+            <span className={`rounded-full px-3 py-1 text-xs font-extrabold uppercase ${state === 'active' ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-700'}`}>
+              {access.planName} • {{ pending: 'waiting for approval', expired: 'plan ended' }[state] || state}
+            </span>
+            {blocked && (
+              <button type="button" onClick={() => setStatus('active')} className="rounded-lg bg-emerald-600 px-3 py-1.5 text-[11px] font-bold text-white">
+                {state === 'pending' ? 'Approve' : 'Activate'}
+              </button>
+            )}
+            {state !== 'suspended' && (
+              <button type="button" onClick={() => setStatus('suspended')} className="rounded-lg bg-rose-50 px-3 py-1.5 text-[11px] font-bold text-rose-700">
+                {state === 'pending' ? 'Reject' : 'Suspend'}
+              </button>
+            )}
+          </div>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mt-4 pt-4 border-t border-slate-100 dark:border-slate-800 text-xs">
@@ -87,8 +133,18 @@ export default function AdminShopDetailsPage() {
               <Users className="h-3.5 w-3.5 text-[#0D9F83]" /> {staffCount} Cashier(s)
             </p>
             <p className="text-slate-500">
-              Sub ends: {shop.subscriptionEndsAt ? formatDateTime(shop.subscriptionEndsAt) : shop.trialEndsAt ? formatDateTime(shop.trialEndsAt) : '—'}
+              Plan ends: {access.endsAt ? formatDateTime(access.endsAt) : 'no end date'}
             </p>
+            {access.stopsAt && state === 'expired' && (
+              <p className="font-bold text-rose-600">
+                {new Date(access.stopsAt) > new Date() ? `New bills stop ${formatDateTime(access.stopsAt)}` : 'New bills are stopped'}
+              </p>
+            )}
+            {uses.map(([label, used, limit]) => (
+              <p key={label} className={limit && used > limit ? 'font-bold text-rose-600' : 'text-slate-500'}>
+                {label}: {used} {limit ? `of ${limit}` : '(no limit)'}
+              </p>
+            ))}
           </div>
         </div>
       </div>
@@ -108,18 +164,19 @@ export default function AdminShopDetailsPage() {
             onChange={(e) => setPlanCode(e.target.value)}
             className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-bold dark:border-slate-700 dark:bg-slate-800"
           >
-            <option value="free">FREE</option>
-            <option value="trial">TRIAL</option>
-            <option value="basic">BASIC</option>
-            <option value="premium">PREMIUM</option>
-            <option value="enterprise">ENTERPRISE</option>
+            <option value="trial">Free trial</option>
+            {plans.map((p) => (
+              <option key={p.code} value={p.code.toLowerCase()}>
+                {p.name} ({formatINR(p.monthlyPrice)}/mo, {formatINR(p.annualPrice)}/yr)
+              </option>
+            ))}
           </select>
           <input
             type="number"
             min="1"
             value={durationDays}
             onChange={(e) => setDurationDays(e.target.value)}
-            placeholder="Days"
+            aria-label="Days from today"
             className="w-28 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-bold dark:border-slate-700 dark:bg-slate-800"
           />
           <button
@@ -130,6 +187,11 @@ export default function AdminShopDetailsPage() {
             {saving ? 'Saving...' : 'Update Subscription'}
           </button>
         </div>
+        <p className="text-[11px] text-slate-500">
+          Gives this plan for the number of days from today, without recording any money. It does not lift a suspension. To record a payment, ask the
+          owner to choose the plan in Settings → Plan, then press Payment Received on the Payments page.
+        </p>
+        {message && <p role="status" className="text-xs font-bold text-[#0D9F83]">{message}</p>}
       </form>
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">

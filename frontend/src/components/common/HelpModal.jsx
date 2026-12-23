@@ -1,16 +1,10 @@
 import { useState } from 'react';
-import { ChevronDown, MessageCircle, X } from 'lucide-react';
+import { ChevronDown, X } from 'lucide-react';
 import { useSelector } from 'react-redux';
 import { isOwnerUser } from '../../utils/access';
 import { tr, useLang } from '../../utils/i18n';
-
-// Digits only, with country code, e.g. 919812345678. Without it the WhatsApp button is hidden.
-export const SUPPORT_WHATSAPP = String(import.meta.env.VITE_SUPPORT_WHATSAPP || '').replace(/\D/g, '');
-
-export const supportUrl = (shop) =>
-  `https://wa.me/${SUPPORT_WHATSAPP}?text=${encodeURIComponent(
-    `Hi SmartDukaan Support, need help with ${shop?.name || 'my shop'} (${shop?.businessId || 'local'})`
-  )}`;
+import SupportContact from './SupportContact';
+import SupportInbox from './SupportInbox';
 
 const TOPICS = [
   {
@@ -42,9 +36,9 @@ const TOPICS = [
   },
 ];
 
-export default function HelpModal({ shop, onClose }) {
+export default function HelpModal({ shop, inbox, reloadInbox, startOnMessages, onClose }) {
   useLang();
-  const [open, setOpen] = useState(0);
+  const [open, setOpen] = useState(startOnMessages ? -1 : 0);
   const user = useSelector((s) => s.auth.user);
   const topics = TOPICS.filter(
     (t) => isOwnerUser(user) || (!t.ownerOnly && (!t.needs || user?.permissions?.[t.needs]))
@@ -66,6 +60,11 @@ export default function HelpModal({ shop, onClose }) {
             <X className="h-5 w-5" />
           </button>
         </div>
+        {startOnMessages && (
+          <div className="mb-4">
+            <SupportInbox inbox={inbox} reload={reloadInbox} />
+          </div>
+        )}
         {topics.map((topic, i) => (
           <div key={topic.q} className="border-t border-slate-100 dark:border-slate-800">
             <button
@@ -80,17 +79,10 @@ export default function HelpModal({ shop, onClose }) {
             {open === i && <p className="pb-4 text-sm text-slate-600 dark:text-slate-300">{tr(topic.a)}</p>}
           </div>
         ))}
-        {SUPPORT_WHATSAPP && (
-          <a
-            href={supportUrl(shop)}
-            target="_blank"
-            rel="noreferrer"
-            className="mt-3 flex items-center justify-center gap-2 rounded-2xl bg-emerald-600 py-3 text-sm font-bold text-white hover:bg-emerald-700"
-          >
-            <MessageCircle className="h-4 w-4" />
-            {tr('Ask us on WhatsApp')}
-          </a>
-        )}
+        <div className="mt-3 space-y-4 border-t border-slate-100 pt-4 dark:border-slate-800">
+          {!startOnMessages && isOwnerUser(user) && localStorage.getItem('sd_token') && <SupportInbox inbox={inbox} reload={reloadInbox} />}
+          {isOwnerUser(user) && <SupportContact shop={shop} />}
+        </div>
       </div>
     </div>
   );

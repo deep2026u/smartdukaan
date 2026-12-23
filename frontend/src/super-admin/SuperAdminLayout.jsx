@@ -1,4 +1,4 @@
-import { useState, useRef } from 'react';
+import { useEffect, useState, useRef } from 'react';
 import { NavLink, Outlet, useLocation, useNavigate, useOutletContext } from 'react-router-dom';
 import { useDispatch, useSelector } from 'react-redux';
 import {
@@ -33,21 +33,21 @@ const NAV_GROUPS = [
   {
     title: 'Tenants',
     items: [
-      { to: '/super-admin/shops', label: 'All Shops', icon: Store },
-      { to: '/super-admin/users', label: 'Owners & Staffs', icon: Users },
+      { to: '/super-admin/shops', label: 'All Shops', icon: Store, waiting: 'shops' },
+      { to: '/super-admin/users', label: 'Owners & Staff', icon: Users },
     ],
   },
   {
     title: 'Monetization',
     items: [
       { to: '/super-admin/subscriptions', label: 'Subscriptions & Plans', icon: Layers },
-      { to: '/super-admin/payments', label: 'Payments & Invoices', icon: CreditCard },
+      { to: '/super-admin/payments', label: 'Payments', icon: CreditCard, waiting: 'payments' },
     ],
   },
   {
     title: 'Operations',
     items: [
-      { to: '/super-admin/support', label: 'Support Tickets', icon: LifeBuoy },
+      { to: '/super-admin/support', label: 'Support Tickets', icon: LifeBuoy, waiting: 'tickets' },
       { to: '/super-admin/announcements', label: 'Announcements', icon: Megaphone },
     ],
   },
@@ -76,9 +76,28 @@ export default function SuperAdminLayout() {
   const [searchOpen, setSearchOpen] = useState(false);
 
   const searchDebounceRef = useRef(null);
+  const latestSearch = useRef('');
+
+  // Shops to approve, payments to confirm and tickets to answer
+  const [waiting, setWaiting] = useState({});
+  useEffect(() => {
+    const load = () =>
+      superAdminApi
+        .getWaiting()
+        .then(({ data }) => setWaiting(data))
+        .catch(() => {});
+    load();
+    const timer = setInterval(load, 60000);
+    window.addEventListener('sd:admin-changed', load);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener('sd:admin-changed', load);
+    };
+  }, [location.pathname]);
 
   async function handleSearch(q) {
     setSearchQuery(q);
+    latestSearch.current = q;
     if (!q.trim()) {
       setSearchResults(null);
       setSearchOpen(false);
@@ -87,6 +106,7 @@ export default function SuperAdminLayout() {
     setSearchLoading(true);
     try {
       const res = await superAdminApi.globalSearch(q, 10);
+      if (latestSearch.current !== q) return; // a newer search is already running
       setSearchResults(res.data);
       setSearchOpen(true);
     } catch {
@@ -98,6 +118,8 @@ export default function SuperAdminLayout() {
   }
 
   function clearSearch() {
+    latestSearch.current = '';
+    clearTimeout(searchDebounceRef.current);
     setSearchQuery('');
     setSearchResults(null);
     setSearchOpen(false);
@@ -162,6 +184,11 @@ export default function SuperAdminLayout() {
                   >
                     <Icon className="h-[18px] w-[18px] shrink-0" />
                     {!isCollapsed && <span className="truncate">{item.label}</span>}
+                    {waiting[item.waiting] > 0 && (
+                      <span className="ml-auto rounded-full bg-amber-400 px-2 py-0.5 text-[11px] font-extrabold text-slate-900">
+                        {waiting[item.waiting]}
+                      </span>
+                    )}
                   </NavLink>
                 );
               })}
@@ -302,7 +329,6 @@ export default function SuperAdminLayout() {
         >
           <div
             className="fixed inset-0 bg-slate-950/80 backdrop-blur-sm"
-            onClick={(e) => e.stopPropagation()}
           />
           <div
             className="relative z-10 w-full max-w-3xl max-h-[85vh] overflow-y-auto rounded-3xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900"
@@ -345,7 +371,7 @@ export default function SuperAdminLayout() {
                     </div>
                   )}
 
-                  {searchResults.shops?.length && (
+                  {searchResults.shops?.length > 0 && (
                     <section>
                       <h3 className="px-4 mb-2 text-xs font-bold uppercase tracking-wider text-slate-400">
                         Shops
@@ -373,7 +399,7 @@ export default function SuperAdminLayout() {
                     </section>
                   )}
 
-                  {searchResults.users?.length && (
+                  {searchResults.users?.length > 0 && (
                     <section>
                       <h3 className="px-4 mb-2 text-xs font-bold uppercase tracking-wider text-slate-400">
                         Owners & Cashiers
@@ -401,7 +427,7 @@ export default function SuperAdminLayout() {
                     </section>
                   )}
 
-                  {searchResults.payments?.length && (
+                  {searchResults.payments?.length > 0 && (
                     <section>
                       <h3 className="px-4 mb-2 text-xs font-bold uppercase tracking-wider text-slate-400">
                         Payments

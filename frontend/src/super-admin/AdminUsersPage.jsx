@@ -1,20 +1,34 @@
 import { useEffect, useState } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
 import { Search, UserCheck, UserX } from 'lucide-react';
 import { superAdminApi } from '../services/adminApi';
 import { formatDateTime } from '../utils/formatters';
 import Pagination from '../components/common/Pagination';
+import { errorText } from './csv';
 
 export default function AdminUsersPage() {
   const [items, setItems] = useState([]);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
-  const [search, setSearch] = useState('');
+  const [params] = useSearchParams();
+  const [search, setSearch] = useState(params.get('search') || '');
+  const [error, setError] = useState('');
   const [role, setRole] = useState('');
 
+  // A search result opened while already on this page
+  useEffect(() => {
+    if (params.get('search')) setSearch(params.get('search'));
+  }, [params]);
+
   async function loadUsers(targetPage = page) {
-    const { data } = await superAdminApi.listUsers({ page: targetPage, limit: 20, search, role });
-    setItems(data.items || []);
-    setTotal(data.total || 0);
+    try {
+      const { data } = await superAdminApi.listUsers({ page: targetPage, limit: 20, search, role });
+      setItems(data.items || []);
+      setTotal(data.total || 0);
+      setError('');
+    } catch (err) {
+      setError(errorText(err, 'Could not load users. Check your internet.'));
+    }
   }
 
   useEffect(() => {
@@ -23,8 +37,16 @@ export default function AdminUsersPage() {
   }, [page, search, role]);
 
   async function toggleUser(u) {
-    if (!window.confirm(`${u.isActive ? 'Suspend' : 'Reactivate'} ${u.name}?`)) return;
-    await superAdminApi.updateUserStatus(u._id, { isActive: !u.isActive });
+    if (!window.confirm(
+        u.isActive
+          ? `Suspend ${u.name}? They are signed out, and the shop owner cannot undo it. To stop the whole shop, suspend the shop instead.`
+          : `Reactivate ${u.name}?`
+      )) return;
+    try {
+      await superAdminApi.updateUserStatus(u._id, { isActive: !u.isActive });
+    } catch (err) {
+      window.alert(errorText(err, 'Not saved. Please try again.'));
+    }
     loadUsers(page);
   }
 
@@ -76,6 +98,8 @@ export default function AdminUsersPage() {
         </select>
       </div>
 
+      {error && <p role="alert" className="text-xs font-bold text-rose-600">{error}</p>}
+
       <div className="rounded-2xl border border-slate-200 bg-white overflow-x-auto shadow-xs dark:border-slate-800 dark:bg-slate-900">
         <table className="w-full text-left text-xs">
           <thead className="border-b border-slate-100 bg-slate-50/70 text-[11px] font-bold uppercase text-slate-500 dark:border-slate-800 dark:bg-slate-800/40">
@@ -99,11 +123,13 @@ export default function AdminUsersPage() {
                     <div className="text-[11px] text-slate-400">{u.phone} {u.email ? `• ${u.email}` : ''}</div>
                   </td>
                   <td className="px-4 py-3 uppercase font-bold text-[#064E43] dark:text-[#0D9F83]">{u.role}</td>
-                  <td className="px-4 py-3">{u.shopName}</td>
+                  <td className="px-4 py-3">
+                    <Link to={`/super-admin/shops/${u.businessId}`} className="font-semibold text-[#0D9F83] hover:underline">{u.shopName}</Link>
+                  </td>
                   <td className="px-4 py-3 text-slate-500">{u.lastLoginAt ? formatDateTime(u.lastLoginAt) : 'Never'}</td>
                   <td className="px-4 py-3">
                     <span className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold ${u.isActive ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-700'}`}>
-                      {u.isActive ? 'Active' : 'Suspended'}
+                      {u.isActive ? 'Active' : u.suspendedByAdmin ? 'Suspended' : 'Turned off by owner'}
                     </span>
                   </td>
                   <td className="px-4 py-3 text-right whitespace-nowrap">

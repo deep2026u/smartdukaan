@@ -78,14 +78,14 @@ export default function SuperAdminDashboardPage() {
   const kpiCards = [
     { label: 'Total Shops', value: k.totalShops ?? 0, icon: Store, tone: 'text-[#064E43]' },
     { label: 'Active Shops', value: k.activeShops ?? 0, icon: CheckCircle2, tone: 'text-emerald-600' },
-    { label: 'Inactive Shops', value: k.inactiveShops ?? 0, icon: PauseCircle, tone: 'text-amber-600' },
+    { label: 'Waiting for Approval', value: k.waitingShops ?? 0, icon: PauseCircle, tone: 'text-amber-600' },
     { label: 'Suspended Shops', value: k.suspendedShops ?? 0, icon: Ban, tone: 'text-rose-600' },
     { label: 'Total Users', value: k.totalUsers ?? 0, icon: Users, tone: 'text-slate-700' },
-    { label: 'Active Subscriptions', value: k.activeSubscriptions ?? 0, icon: Layers, tone: 'text-[#0D9F83]' },
-    { label: 'Trial Subscriptions', value: k.trialSubscriptions ?? 0, icon: Clock, tone: 'text-sky-600' },
-    { label: 'Expired Subscriptions', value: k.expiredSubscriptions ?? 0, icon: AlertTriangle, tone: 'text-rose-600' },
-    { label: 'MRR (Platform)', value: formatINR(k.mrr ?? 0), icon: TrendingUp, tone: 'text-[#0D9F83]' },
-    { label: 'Total Sub Revenue', value: formatINR(k.totalRevenue ?? 0), icon: IndianRupee, tone: 'text-[#064E43]' },
+    { label: 'Shops on Paid Plans', value: k.activeSubscriptions ?? 0, icon: Layers, tone: 'text-[#0D9F83]' },
+    { label: 'Shops on Free Trial', value: k.trialSubscriptions ?? 0, icon: Clock, tone: 'text-sky-600' },
+    { label: 'Trial or Plan Ended', value: k.expiredSubscriptions ?? 0, icon: AlertTriangle, tone: 'text-rose-600' },
+    { label: 'Monthly Income (MRR)', value: formatINR(k.mrr ?? 0), icon: TrendingUp, tone: 'text-[#0D9F83]' },
+    { label: 'Total Income So Far', value: formatINR(k.totalRevenue ?? 0), icon: IndianRupee, tone: 'text-[#064E43]' },
     { label: 'Pending Payments', value: formatINR(k.pendingPayments ?? 0), icon: CreditCard, tone: 'text-amber-600' },
     { label: 'New Registrations', value: k.newRegistrations ?? 0, icon: UserPlus, tone: 'text-emerald-600' },
   ];
@@ -98,7 +98,7 @@ export default function SuperAdminDashboardPage() {
             Platform Overview
           </h1>
           <p className="text-xs text-slate-500">
-            Real-time SmartDukaan SaaS metrics from MongoDB (platform subscription revenue only)
+            Income is what shops paid you for plans. The dates change only New Registrations and its chart.
           </p>
         </div>
 

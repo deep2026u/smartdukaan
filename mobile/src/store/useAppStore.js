@@ -149,6 +149,18 @@ export const useAppStore = create((set, get) => ({
     await get().pullLatestFromCloud().catch(() => {});
   },
 
+  /** Asks the server for the shop as it is now, for example right after it renewed its plan. */
+  async refreshShop() {
+    const token = await AsyncStorage.getItem(TOKEN_KEY);
+    if (!token) return get().shop;
+    const { data } = await mobileApi.getShopProfile();
+    if ((await AsyncStorage.getItem(TOKEN_KEY)) !== token) return get().shop;
+    const shop = { ...DEFAULT_SHOP, ...data.shop };
+    await sqliteDb.atomic(() => sqliteDb.saveShop(shop));
+    set({ shop });
+    return shop;
+  },
+
   /** Shows a local change at once and uploads it; tells the user if the server refuses it. */
   async finishChange() {
     await get().reloadFromSqlite();

@@ -29,6 +29,8 @@ import { lookupExternalBarcode } from '../services/barcodeLookup';
 import { PRODUCT_CATEGORIES } from '../utils/demoData';
 import { formatINR } from '../utils/formatters';
 import { t, tr } from '../utils/i18n';
+import { planState, productsLeft } from '../utils/plan';
+import { refreshShop } from '../services/shopUpdates';
 import {
   addPackedItem,
   addLooseItem,
@@ -171,13 +173,31 @@ export default function PosBillingPage() {
     dispatch(updateItemQty({ lineId: item.lineId, delta: 1 }));
   }
 
-  function handleOpenCheckout() {
+  /** False when the plan has ended. Asks the server first, in case the shop has just renewed. */
+  async function planAllowsBilling() {
+    if (planState(shop) !== 'ended') return true;
+    const fresh = await refreshShop(dispatch).catch(() => null);
+    if (fresh && planState(fresh) !== 'ended') return true;
+    dispatch(
+      showToast({
+        message:
+          (user?.role || 'owner') === 'owner'
+            ? tr('Your plan has ended. Choose a plan in Settings → Plan to continue.')
+            : tr('The shop plan has ended, so new bills are stopped. Please tell the owner.'),
+        type: 'error',
+      })
+    );
+    return false;
+  }
+
+  async function handleOpenCheckout() {
     if (!canBill) {
       dispatch(
         showToast({ message: tr('Billing is turned off for your login. Ask the shop owner.'), type: 'error' })
       );
       return;
     }
+    if (!(await planAllowsBilling())) return;
     for (const item of pos.items) {
       if (item.isManual) continue;
       const prod = products.find((p) => p.id === item.productId);
@@ -224,6 +244,15 @@ export default function PosBillingPage() {
   }
 
   async function handleSaveScannedProduct(product) {
+    if (productsLeft(shop, await db.products.count()) < 1) {
+      dispatch(
+        showToast({
+          message: tr('Your plan allows {0} products. Choose a bigger plan in Settings → Plan.', shop.planAccess.limits.maxProducts),
+          type: 'error',
+        })
+      );
+      return;
+    }
     const saved = { ...product, clientId: product.id };
     await db.products.put(saved);
     await queueChange('productSave', saved);
@@ -297,6 +326,7 @@ export default function PosBillingPage() {
     if (savingBill.current) return;
     savingBill.current = true;
     try {
+      if (!(await planAllowsBilling())) return;
       const bill = await createLocalBill({
         totals,
         customer: pos.customer,

@@ -1,8 +1,10 @@
 import { useEffect, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { Search, Download } from 'lucide-react';
 import { superAdminApi } from '../services/adminApi';
 import { formatDateTime, formatINR } from '../utils/formatters';
 import Pagination from '../components/common/Pagination';
+import { downloadCsv, errorText, loadAll } from './csv';
 
 const BADGE = {
   successful: 'bg-emerald-50 text-emerald-700',
@@ -11,17 +13,31 @@ const BADGE = {
   refunded: 'bg-slate-100 text-slate-600',
 };
 
+const period = (p) => (p.billingCycle === 'annual' ? 'yearly' : 'monthly');
+
 export default function AdminPaymentsPage() {
   const [items, setItems] = useState([]);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
-  const [search, setSearch] = useState('');
-  const [status, setStatus] = useState('');
+  const [params] = useSearchParams();
+  const [search, setSearch] = useState(params.get('search') || '');
+  const [status, setStatus] = useState(params.get('status') || '');
+  const [error, setError] = useState('');
+
+  // A search result opened while already on this page
+  useEffect(() => {
+    if (params.get('search')) setSearch(params.get('search'));
+  }, [params]);
 
   async function loadPayments(targetPage = page) {
-    const { data } = await superAdminApi.listPayments({ page: targetPage, limit: 20, search, status });
-    setItems(data.items || []);
-    setTotal(data.total || 0);
+    try {
+      const { data } = await superAdminApi.listPayments({ page: targetPage, limit: 20, search, status });
+      setItems(data.items || []);
+      setTotal(data.total || 0);
+      setError('');
+    } catch (err) {
+      setError(errorText(err, 'Could not load payments. Check your internet.'));
+    }
   }
 
   useEffect(() => {
@@ -29,37 +45,38 @@ export default function AdminPaymentsPage() {
     return () => clearTimeout(t);
   }, [page, search, status]);
 
-  async function markRefunded(p) {
-    if (!window.confirm(`Mark ${p.txnId} (${formatINR(p.amount)}) as refunded?`)) return;
-    await superAdminApi.updatePaymentStatus(p._id, { status: 'refunded' });
-    loadPayments(page);
-  }
-
   async function setPaymentStatus(p, next) {
-    const question =
-      next === 'successful'
-        ? `Confirm you received ${formatINR(p.amount)} from ${p.shopName}? Their ${p.planCode} plan starts now.`
-        : `Reject the ${p.planCode} request from ${p.shopName}?`;
-    if (!window.confirm(question)) return;
+    const questions = {
+      successful: `Confirm you received ${formatINR(p.amount)} from ${p.shopName}? Their ${p.planCode} plan (${period(p)}) starts now.`,
+      failed: `Reject the ${p.planCode} request from ${p.shopName}?`,
+      refunded: `Mark ${formatINR(p.amount)} from ${p.shopName} as refunded? The plan time it paid for is taken back. Send the money yourself.`,
+    };
+    if (!window.confirm(questions[next])) return;
     try {
-      await superAdminApi.updatePaymentStatus(p._id, { status: next });
+      await superAdminApi.updatePaymentStatus(p._id, {
+        status: next,
+        amount: p.amount,
+        planCode: p.planCode,
+        billingCycle: p.billingCycle,
+      });
+      window.dispatchEvent(new Event('sd:admin-changed'));
     } catch (err) {
       window.alert(err.response?.data?.message || 'Could not update this payment.');
     }
     loadPayments(page);
   }
 
-  function exportCsv() {
-    const headers = ['Txn ID', 'Shop', 'Owner', 'Plan', 'Amount', 'Method', 'Status', 'Date'];
-    const rows = items.map((p) => [p.txnId, p.shopName, p.ownerName, p.planCode, p.amount, p.method, p.status, p.createdAt]);
-    const csv = [headers, ...rows].map((r) => r.map((v) => `"${String(v ?? '').replace(/"/g, '""')}"`).join(',')).join('\n');
-    const blob = new Blob([csv], { type: 'text/csv' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = 'smartdukaan-payments.csv';
-    a.click();
-    URL.revokeObjectURL(url);
+  async function exportCsv() {
+    try {
+      const all = await loadAll((paging) => superAdminApi.listPayments({ ...paging, search, status }));
+      downloadCsv(
+        'smartdukaan-payments.csv',
+        ['Txn ID', 'Shop', 'Owner', 'Plan', 'Period', 'Amount', 'Method', 'Status', 'Date'],
+        all.map((p) => [p.txnId, p.shopName, p.ownerName, p.planCode, period(p), p.amount, p.method, p.status, p.paidAt || p.createdAt])
+      );
+    } catch (err) {
+      setError(errorText(err, 'Could not export. Please try again.'));
+    }
   }
 
   return (
@@ -90,6 +107,8 @@ export default function AdminPaymentsPage() {
         </select>
       </div>
 
+      {error && <p role="alert" className="text-xs font-bold text-rose-600">{error}</p>}
+
       <div className="rounded-2xl border border-slate-200 bg-white overflow-x-auto shadow-xs dark:border-slate-800 dark:bg-slate-900">
         <table className="w-full text-left text-xs">
           <thead className="border-b border-slate-100 bg-slate-50/70 text-[11px] font-bold uppercase text-slate-500 dark:border-slate-800 dark:bg-slate-800/40">
@@ -112,7 +131,7 @@ export default function AdminPaymentsPage() {
                 <tr key={p._id}>
                   <td className="px-4 py-3 font-mono font-bold">{p.txnId}</td>
                   <td className="px-4 py-3">{p.shopName}</td>
-                  <td className="px-4 py-3 font-bold">{p.planCode}</td>
+                  <td className="px-4 py-3 font-bold">{p.planCode} <span className="font-normal text-slate-500">{period(p)}</span></td>
                   <td className="px-4 py-3 font-extrabold text-[#064E43] dark:text-[#0D9F83]">{formatINR(p.amount)}</td>
                   <td className="px-4 py-3 uppercase">{p.method}</td>
                   <td className="px-4 py-3"><span className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold uppercase ${BADGE[p.status] || 'bg-slate-100'}`}>{p.status}</span></td>
@@ -129,7 +148,7 @@ export default function AdminPaymentsPage() {
                       </span>
                     )}
                     {p.status === 'successful' && (
-                      <button type="button" onClick={() => markRefunded(p)} className="rounded-lg bg-slate-100 px-2.5 py-1 text-[11px] font-bold hover:bg-slate-200 dark:bg-slate-800">
+                      <button type="button" onClick={() => setPaymentStatus(p, 'refunded')} className="rounded-lg bg-slate-100 px-2.5 py-1 text-[11px] font-bold hover:bg-slate-200 dark:bg-slate-800">
                         Refund
                       </button>
                     )}

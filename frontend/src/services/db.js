@@ -416,6 +416,8 @@ async function sendBills(bills) {
   const syncedIds = new Set(data.syncedIds || []);
   const errors = new Map((data.failed || []).map((f) => [f.clientTxnId, f.message]));
   const syncedAt = new Date().toISOString();
+  // Raised before and after: a pull that sees these bills as uploaded must know its stock is old
+  localVersion += 1;
   await db.transaction('rw', db.bills, async () => {
     for (const sent of bills) {
       if (syncedIds.has(sent.clientTxnId)) {
@@ -728,8 +730,10 @@ async function runPull() {
     // A sale made or uploaded meanwhile makes these numbers stale: ask again
     if (localVersion !== startedAt) continue;
     const pending = await pendingEffects();
+    if (localVersion !== startedAt) continue;
     await saveCloudProducts(cloudProducts, pending);
     await saveCloudCustomers(custRes.data.customers, udhRes?.data?.transactions, pending);
+    if (localVersion !== startedAt) continue; // changed while saving
     // Open pages can show the new catalogue without waiting for the bill history
     window.dispatchEvent(new Event('sd:data-updated'));
     break;

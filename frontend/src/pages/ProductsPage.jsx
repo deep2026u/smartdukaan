@@ -16,6 +16,7 @@ import { PRODUCT_CATEGORIES } from '../utils/demoData';
 import { isOwnerUser } from '../utils/access';
 import { formatINR } from '../utils/formatters';
 import { t, tr } from '../utils/i18n';
+import { productsLeft } from '../utils/plan';
 import { showToast } from '../store/uiSlice';
 import ProductFormModal from '../components/products/ProductFormModal';
 import CsvImportModal from '../components/products/CsvImportModal';
@@ -28,6 +29,7 @@ export default function ProductsPage() {
   const dispatch = useDispatch();
   const lang = useSelector((s) => s.ui.lang);
   const isOwner = isOwnerUser(useSelector((s) => s.auth.user));
+  const shop = useSelector((s) => s.auth.shop);
   const [searchParams] = useSearchParams();
 
   const [products, setProducts] = useState([]);
@@ -97,9 +99,21 @@ export default function ProductsPage() {
     if (problem) await loadProducts(true);
   }
 
+  async function fitsPlan(adding) {
+    if (productsLeft(shop, await db.products.count()) >= adding) return true;
+    dispatch(
+      showToast({
+        message: tr('Your plan allows {0} products. Choose a bigger plan in Settings → Plan.', shop.planAccess.limits.maxProducts),
+        type: 'error',
+      })
+    );
+    return false;
+  }
+
   async function handleSaveProduct(product) {
     const saved = { ...product, clientId: product.id };
     const before = await db.products.get(product.id);
+    if (!before && !(await fitsPlan(1))) return;
     await db.products.put(saved);
     const payload = { ...saved };
     // Editing a price must not undo what other counters sold meanwhile
@@ -128,6 +142,7 @@ export default function ProductsPage() {
       if (!isOwner) delete product.purchasePrice;
       return product;
     });
+    if (!(await fitsPlan(rows.length))) return;
     await db.products.bulkPut(withClientId);
     for (let i = 0; i < withClientId.length; i += 500) {
       await queueChange('productBulk', { products: withClientId.slice(i, i + 500) });

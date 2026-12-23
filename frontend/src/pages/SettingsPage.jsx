@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react';
 import { useDispatch, useSelector } from 'react-redux';
+import { useSearchParams } from 'react-router-dom';
 import { QRCodeSVG } from 'qrcode.react';
 import {
   Settings,
@@ -16,7 +17,6 @@ import {
   ShieldCheck,
   Database,
   CheckCircle2,
-  Sparkles,
   Users,
 } from 'lucide-react';
 import {
@@ -26,12 +26,13 @@ import {
   db,
   pullLatestFromCloud,
 } from '../services/db';
-import { shopApi, subscriptionApi, staffApi } from '../services/api';
+import { shopApi, staffApi } from '../services/api';
 import { setShopProfile } from '../store/authSlice';
 import { setLang, setTheme, showToast } from '../store/uiSlice';
 import { localDay } from '../utils/formatters';
 import { gstOptions } from '../utils/gst';
-import { SUPPORT_WHATSAPP, supportUrl } from '../components/common/HelpModal';
+import SupportContact from '../components/common/SupportContact';
+import PlanPanel from '../components/common/PlanPanel';
 import { tr } from '../utils/i18n';
 
 
@@ -50,7 +51,9 @@ export default function SettingsPage() {
   const user = useSelector((s) => s.auth.user);
   const { lang, theme } = useSelector((s) => s.ui);
 
-  const [activeTab, setActiveTab] = useState('shop');
+  const [params, setParams] = useSearchParams();
+  const activeTab = TABS.some((t) => t.id === params.get('tab')) ? params.get('tab') : 'shop';
+  const setActiveTab = (tab) => setParams({ tab }, { replace: true });
   const [counts, setCounts] = useState({ products: 0, bills: 0, customers: 0 });
   const [cashiers, setCashiers] = useState([]);
   const [loadingCashiers, setLoadingCashiers] = useState(false);
@@ -71,6 +74,7 @@ export default function SettingsPage() {
     gstMode: 'inclusive',
     defaultGstPercent: 0,
     stateName: '',
+    city: '',
   });
 
   useEffect(() => {
@@ -91,6 +95,7 @@ export default function SettingsPage() {
         gstMode: s.gstMode || 'inclusive',
         defaultGstPercent: s.defaultGstPercent ?? 0,
         stateName: s.stateName || '',
+        city: s.city || '',
       });
     }
 
@@ -259,26 +264,6 @@ export default function SettingsPage() {
     );
   }
 
-  async function handleUpgradePlan(planId) {
-    if (!isCloudConnected) {
-      dispatch(
-        showToast({
-          message: tr('Sign in first to change your plan.'),
-          type: 'info',
-        })
-      );
-      return;
-    }
-    try {
-      const { data } = await subscriptionApi.upgrade({ planId, billingCycle: 'monthly' });
-      dispatch(showToast({ message: data?.message || tr('Request sent'), type: 'success' }));
-    } catch (err) {
-      dispatch(
-        showToast({ message: err.response?.data?.message || tr('Request not sent. Please try again.'), type: 'error' })
-      );
-    }
-  }
-
   const hasUpi = Boolean(form.upiId?.trim());
   const upiPreviewUri = hasUpi
     ? `upi://pay?pa=${encodeURIComponent(form.upiId.trim())}&pn=${encodeURIComponent(
@@ -414,6 +399,23 @@ export default function SettingsPage() {
                 onChange={(e) => setForm({ ...form, address: e.target.value })}
                 className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm dark:border-slate-700 dark:bg-slate-800"
               />
+            </div>
+
+            <div className="grid grid-cols-2 gap-3.5">
+              {[
+                ['city', 'City or village'],
+                ['stateName', 'State'],
+              ].map(([field, label]) => (
+                <label key={field} className="block text-xs font-semibold text-slate-600 dark:text-slate-300">
+                  {tr(label)}
+                  <input
+                    type="text"
+                    value={form[field]}
+                    onChange={(e) => setForm({ ...form, [field]: e.target.value })}
+                    className="mt-1 w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm font-normal dark:border-slate-700 dark:bg-slate-800"
+                  />
+                </label>
+              ))}
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
@@ -814,20 +816,7 @@ export default function SettingsPage() {
             </div>
           </div>
 
-          <div className="rounded-3xl border border-teal-200 bg-gradient-to-br from-teal-50 to-emerald-50/50 p-5 shadow-sm space-y-3 dark:border-teal-900 dark:from-teal-950/40 dark:to-slate-900">
-            <div className="flex items-center justify-between">
-              <span className="inline-flex items-center gap-1.5 rounded-full bg-teal-600 px-3 py-1 text-xs font-bold text-white uppercase">
-                <Sparkles className="h-3 w-3" />
-                {shop?.plan === 'pro'
-                  ? tr('SmartDukaan Pro')
-                  : shop?.plan === 'starter'
-                    ? tr('Kirana Starter')
-                    : tr('Free for 14 days')}
-              </span>
-              <span className="text-xs font-bold text-emerald-700 dark:text-emerald-300 capitalize">
-                {(shop?.subscriptionStatus || 'active') === 'active' ? tr('Working') : shop.subscriptionStatus}
-              </span>
-            </div>
+          <PlanPanel isCloudConnected={isCloudConnected}>
             <p className="text-sm font-bold text-slate-900 dark:text-white">
               {tr('Your shop')}
             </p>
@@ -846,36 +835,8 @@ export default function SettingsPage() {
               </div>
             </div>
 
-            {shop?.plan !== 'pro' && (
-              <div className="grid grid-cols-2 gap-2 pt-1">
-                <button
-                  type="button"
-                  onClick={() => handleUpgradePlan('starter')}
-                  className="rounded-xl border border-teal-300 bg-white py-2.5 text-xs font-bold text-teal-800 hover:bg-teal-50 dark:border-teal-800 dark:bg-slate-900 dark:text-teal-300"
-                >
-                  {tr('Starter ₹299 a month')}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleUpgradePlan('pro')}
-                  className="rounded-xl bg-teal-600 py-2.5 text-xs font-bold text-white hover:bg-teal-700"
-                >
-                  {tr('Pro ₹599 a month')}
-                </button>
-              </div>
-            )}
-
-            {SUPPORT_WHATSAPP && (
-              <a
-                href={supportUrl(shop)}
-                target="_blank"
-                rel="noreferrer"
-                className="block w-full text-center rounded-xl border border-emerald-300 bg-emerald-50 py-2 text-xs font-bold text-emerald-700 hover:bg-emerald-100 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-300"
-              >
-                {tr('Ask us on WhatsApp')}
-              </a>
-            )}
-          </div>
+            <SupportContact shop={shop} />
+          </PlanPanel>
         </div>
       )}
 
