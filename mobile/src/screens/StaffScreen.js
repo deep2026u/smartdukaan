@@ -10,6 +10,7 @@ import {
 import Sheet from '../components/Sheet';
 import { Button, Chips, Field } from '../components/ui';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { MenuButton } from '../components/AppMenu';
 import {
   Plus,
   X,
@@ -19,7 +20,9 @@ import {
   UserX,
   MessageCircle,
   RefreshCw,
+  IndianRupee,
 } from 'lucide-react-native';
+import { useNavigation } from '@react-navigation/native';
 import { mobileApi } from '../services/api';
 import { useAppStore } from '../store/useAppStore';
 import { Alert, openLink } from '../utils/dialogs';
@@ -59,6 +62,7 @@ const EMPTY_FORM = {
 };
 
 export default function StaffScreen() {
+  const navigation = useNavigation();
   const shop = useAppStore((s) => s.shop);
   const currentUser = useAppStore((s) => s.user);
 
@@ -211,6 +215,7 @@ export default function StaffScreen() {
   return (
     <SafeAreaView style={styles.safe} edges={['top']}>
       <View style={styles.header}>
+        <MenuButton />
         <View style={{ flex: 1 }}>
           <Text style={styles.title}>Cashiers &amp; Staff</Text>
           <Text style={styles.sub}>People who can sign in to {shop?.name || 'your shop'}</Text>
@@ -308,6 +313,16 @@ export default function StaffScreen() {
                     })}
                   </View>
                 )}
+                {isCashier && (
+                  <TouchableOpacity
+                    onPress={() => navigation.navigate('Salary')}
+                    style={styles.salaryBtn}
+                    accessibilityLabel={`Salary of ${item.name}`}
+                  >
+                    <IndianRupee color="#0f766e" size={15} />
+                    <Text style={styles.salaryText}>Salary &amp; Attendance</Text>
+                  </TouchableOpacity>
+                )}
               </View>
             );
           }}
@@ -395,6 +410,8 @@ const styles = StyleSheet.create({
   rolePill: { fontSize: 10, fontWeight: '800', color: '#0f766e', backgroundColor: '#ccfbf1', paddingHorizontal: 7, paddingVertical: 2, borderRadius: 6 },
   disabledPill: { fontSize: 10, fontWeight: '800', color: '#b91c1c', backgroundColor: '#fee2e2', paddingHorizontal: 7, paddingVertical: 2, borderRadius: 6 },
   phone: { fontSize: 12, color: '#64748b', marginTop: 3 },
+  salaryBtn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, paddingVertical: 11, borderRadius: 11, backgroundColor: '#f0fdfa', borderWidth: 1, borderColor: '#99f6e4' },
+  salaryText: { fontSize: 13, fontWeight: '800', color: '#0f766e' },
   smallBtn: { padding: 11, borderRadius: 10, backgroundColor: '#f1f5f9' },
   permWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, paddingTop: 8, borderTopWidth: 1, borderTopColor: '#f1f5f9' },
   permChip: { paddingHorizontal: 10, paddingVertical: 8, borderRadius: 8, borderWidth: 1, borderColor: '#e2e8f0', backgroundColor: '#f8fafc' },

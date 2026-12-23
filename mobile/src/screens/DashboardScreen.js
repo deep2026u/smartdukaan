@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { RefreshControl, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { MenuButton } from '../components/AppMenu';
 import { useNavigation } from '@react-navigation/native';
 import {
   AlertTriangle,
@@ -10,7 +11,6 @@ import {
   CheckCircle2,
   Clock,
   CreditCard,
-  LogOut,
   Package,
   Plus,
   ShoppingCart,
@@ -21,7 +21,7 @@ import {
 import BillSheet from '../components/BillSheet';
 import Sheet from '../components/Sheet';
 import { Button, Chips, Field } from '../components/ui';
-import { confirmLogout, useAppStore } from '../store/useAppStore';
+import { useAppStore } from '../store/useAppStore';
 import { counterOf, isOwnerUser, paymentsAtCounter, udhaarCustomerIds } from '../utils/access';
 import {
   billProfit,
@@ -238,8 +238,9 @@ export default function DashboardScreen() {
     <SafeAreaView style={styles.safe} edges={['top']}>
       <ScrollView contentContainerStyle={styles.container} refreshControl={<RefreshControl {...refresh} />}>
         <View style={styles.headerRow}>
+          <MenuButton />
           <View style={{ flex: 1 }}>
-            <Text style={styles.title} numberOfLines={1}>
+            <Text style={styles.title} numberOfLines={2}>
               {shop?.name || 'SmartDukaan'}
             </Text>
             <Text style={styles.small}>
@@ -252,9 +253,6 @@ export default function DashboardScreen() {
               {pendingCount > 0 ? `${pendingCount} to upload` : 'All uploaded'}
             </Text>
           </View>
-          <TouchableOpacity onPress={confirmLogout} style={styles.logoutBtn} accessibilityLabel="Sign out">
-            <LogOut color="#dc2626" size={18} />
-          </TouchableOpacity>
         </View>
 
         <Chips options={PERIODS} value={period} onChange={setPeriod} scroll />
@@ -470,7 +468,7 @@ const styles = StyleSheet.create({
   safe: { flex: 1, backgroundColor: '#f8fafc' },
   container: { padding: 14, gap: 12, paddingBottom: 28 },
   headerRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  title: { fontSize: 20, fontWeight: '800', color: '#0f172a' },
+  title: { fontSize: 18, fontWeight: '800', color: '#0f172a' },
   small: { fontSize: 12, color: '#64748b', marginTop: 1 },
   link: { fontSize: 13, fontWeight: '800', color: '#0f766e' },
   badge: {
@@ -485,7 +483,6 @@ const styles = StyleSheet.create({
     borderRadius: 20,
   },
   badgeText: { fontSize: 11, fontWeight: '700' },
-  logoutBtn: { padding: 11, borderRadius: 12, backgroundColor: '#fef2f2' },
   hero: { backgroundColor: '#063b36', borderRadius: 20, padding: 18, gap: 2 },
   heroLabel: { fontSize: 13, fontWeight: '600', color: '#a7f3d0' },
   heroAmount: { fontSize: 30, fontWeight: '900', color: '#fff' },

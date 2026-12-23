@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { FlatList, RefreshControl, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { MenuButton } from '../components/AppMenu';
 import { History, IndianRupee, MessageCircle, Plus } from 'lucide-react-native';
 import BillSheet from '../components/BillSheet';
 import Sheet from '../components/Sheet';
@@ -241,6 +242,7 @@ export default function CustomersScreen() {
   return (
     <SafeAreaView style={styles.safe} edges={['top']}>
       <View style={styles.header}>
+        <MenuButton />
         <View style={{ flex: 1 }}>
           <Text style={styles.title}>Udhaar Khata</Text>
           <Text style={styles.due}>To collect: {formatINR(totalDue)}</Text>

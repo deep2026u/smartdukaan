@@ -10,6 +10,7 @@ import {
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { MenuButton } from '../components/AppMenu';
 import { MessageCircle, RefreshCw, Search, Share2, X } from 'lucide-react-native';
 import BillSheet from '../components/BillSheet';
 import TextInput from '../components/TextInput';
@@ -217,6 +218,7 @@ export default function BillsScreen({ route, navigation }) {
   return (
     <SafeAreaView style={styles.safe} edges={['top']}>
       <View style={styles.header}>
+        <MenuButton />
         <View style={{ flex: 1 }}>
           <Text style={styles.title}>{isOwner ? 'Bills' : `Bills • Counter ${counterOf(user)}`}</Text>
           <Text style={styles.small}>

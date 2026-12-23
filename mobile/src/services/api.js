@@ -69,4 +69,9 @@ export const mobileApi = {
   createStaff: (payload) => api.post('/staff', payload),
   updateStaff: (id, payload) => api.put(`/staff/${id}`, payload),
   deleteStaff: (id) => api.delete(`/staff/${id}`),
+  salaryMonth: (month) => api.get('/salary', { params: { month } }),
+  setSalary: (staffId, payload) => api.put(`/salary/${staffId}/rate`, payload),
+  markAttendance: (staffId, payload) => api.put(`/salary/${staffId}/attendance`, payload),
+  addSalaryEntry: (staffId, payload) => api.post(`/salary/${staffId}/entries`, payload),
+  deleteSalaryEntry: (id) => api.delete(`/salary/entries/${id}`),
 };

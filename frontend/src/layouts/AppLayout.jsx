@@ -443,7 +443,7 @@ export default function AppLayout() {
                             className="flex flex-col items-center gap-0.5 rounded-xl px-2.5 py-1.5 text-xs font-bold text-slate-500 dark:text-slate-400"
                           >
                             <Menu className="h-5 w-5" />
-                            <span>{tr('More')}</span>
+                            <span>{tr('Menu')}</span>
                           </button>
                         </nav>
                         {help && (

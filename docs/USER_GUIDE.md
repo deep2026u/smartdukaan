@@ -70,11 +70,16 @@ Changes apply almost at once when the cashier is online. Changing a password, or
 
 ## Staff salary
 
-Owners have a **Staff Salary** page in the web app. It needs internet. Choose a month to see what each cashier earned, was paid and is still owed.
+Owners have a **Staff Salary** page. It needs internet.
+
+- **Web app:** tap **Menu** (three lines), then **Staff Salary**. The **Staff** page also has a button for it.
+- **Mobile app 1.5.0 and later:** tap **Menu**, then **Staff Salary**, or **Salary & Attendance** on a cashier under **Staff**.
+
+Choose a month to see what each cashier earned, was paid and is still owed.
 
 1. Set the cashier's rate, per month or per day. A new rate applies from the chosen month onward; earlier months keep the old one.
 2. Open **Attendance** and tap a day to mark it present, half day or absent. Days with a login or a bill count as present by themselves.
-3. Use **Advance**, **Bonus** or **Deduction** as needed, then **Pay Salary**.
+3. Use **Advance**, **Bonus** or **Cut money** as needed, then **Pay Salary**.
 
 - **Monthly** staff get the full salary, less one day's pay for each day you mark absent (half for a half day). Unmarked days are not cut.
 - **Daily** staff are paid for the days they worked.

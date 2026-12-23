@@ -15,6 +15,7 @@ import Sheet from '../components/Sheet';
 import TextInput from '../components/TextInput';
 import { Button, Chips, Field } from '../components/ui';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { MenuButton } from '../components/AppMenu';
 import QRCode from 'react-native-qrcode-svg';
 import {
   Search,
@@ -27,9 +28,8 @@ import {
   CheckCircle2,
   MessageCircle,
   ShoppingBag,
-  LogOut,
 } from 'lucide-react-native';
-import { confirmLogout, useAppStore } from '../store/useAppStore';
+import { useAppStore } from '../store/useAppStore';
 import { formatPlanDate, planState } from '../utils/plan';
 import { PRODUCT_CATEGORIES } from '../utils/demoData';
 import { Alert, openLink } from '../utils/dialogs';
@@ -386,6 +386,7 @@ export default function PosScreen() {
       {/* Search & Scan Header */}
       <View style={styles.header}>
         <View style={styles.searchRow}>
+          <MenuButton />
           <View style={styles.searchBox}>
             <Search color="#94a3b8" size={18} />
             <TextInput
@@ -409,22 +410,6 @@ export default function PosScreen() {
           >
             <Zap color="#f59e0b" size={20} />
           </TouchableOpacity>
-          {(user?.role || 'owner') !== 'owner' && (
-            <TouchableOpacity
-              style={{
-                width: 42,
-                height: 44,
-                borderRadius: 12,
-                backgroundColor: '#fef2f2',
-                alignItems: 'center',
-                justifyContent: 'center',
-              }}
-              onPress={confirmLogout}
-              accessibilityLabel="Sign out"
-            >
-              <LogOut color="#ef4444" size={18} />
-            </TouchableOpacity>
-          )}
         </View>
 
         {planNotice && (

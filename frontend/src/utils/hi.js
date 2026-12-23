@@ -631,7 +631,6 @@ export const HI = {
   '{0} to upload': '{0} भेजने हैं',
   'Help': 'मदद',
   'Menu': 'मेनू',
-  'More': 'और',
   'How do I make a bill?': 'बिल कैसे बनाऊँ?',
   'Open New Bill. Tap the products, or scan the barcode. Tap Take Payment, choose Cash, UPI or Udhaar, and finish.': '"नया बिल" खोलें। सामान दबाएँ या बारकोड स्कैन करें। "पेमेंट लें" दबाएँ, नकद, UPI या उधार चुनें और बिल पूरा करें।',
   'How do I add a product?': 'सामान कैसे जोड़ूँ?',

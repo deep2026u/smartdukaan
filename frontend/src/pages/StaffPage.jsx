@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useDispatch, useSelector } from 'react-redux';
+import { Link } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   Users,
@@ -15,6 +16,7 @@ import {
   Edit3,
   Trash2,
   CalendarDays,
+  IndianRupee,
 } from 'lucide-react';
 import { staffApi } from '../services/api';
 import { formatDateTime, localDay } from '../utils/formatters';
@@ -284,14 +286,23 @@ export default function StaffPage() {
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={openCreateModal}
-          className="flex items-center justify-center gap-1.5 rounded-2xl bg-teal-600 px-4 py-2.5 text-xs font-bold text-white shadow-md hover:bg-teal-700"
-        >
-          <Plus className="h-4 w-4" />
-          {tr('Add Cashier')}
-        </button>
+        <div className="grid grid-cols-2 gap-2 sm:flex">
+          <Link
+            to="/salary"
+            className="flex items-center justify-center gap-1.5 rounded-2xl border border-teal-600 px-4 py-2.5 text-xs font-bold text-teal-700 hover:bg-teal-50 dark:text-teal-300 dark:hover:bg-teal-950/40"
+          >
+            <IndianRupee className="h-4 w-4" />
+            {tr('Staff Salary')}
+          </Link>
+          <button
+            type="button"
+            onClick={openCreateModal}
+            className="flex items-center justify-center gap-1.5 rounded-2xl bg-teal-600 px-4 py-2.5 text-xs font-bold text-white shadow-md hover:bg-teal-700"
+          >
+            <Plus className="h-4 w-4" />
+            {tr('Add Cashier')}
+          </button>
+        </div>
       </div>
 
       {/* Tabs */}

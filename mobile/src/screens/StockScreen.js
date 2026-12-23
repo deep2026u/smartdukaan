@@ -13,6 +13,7 @@ import Sheet from '../components/Sheet';
 import TextInput from '../components/TextInput';
 import { Button, Field } from '../components/ui';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { MenuButton } from '../components/AppMenu';
 import { useFocusEffect } from '@react-navigation/native';
 import { Boxes, Plus, Truck, History, RefreshCw } from 'lucide-react-native';
 import { useAppStore } from '../store/useAppStore';
@@ -183,7 +184,8 @@ export default function StockScreen() {
   return (
     <SafeAreaView style={styles.safe} edges={['top']}>
       <View style={styles.header}>
-        <View>
+        <MenuButton />
+        <View style={{ flex: 1 }}>
           <Text style={styles.title}>Stock & Suppliers</Text>
           <Text style={styles.sub}>Add new stock, or remove damaged and expired</Text>
         </View>
@@ -413,7 +415,7 @@ export default function StockScreen() {
 
 const styles = StyleSheet.create({
   safe: { flex: 1, backgroundColor: '#f8fafc' },
-  header: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', padding: 16 },
+  header: { flexDirection: 'row', alignItems: 'center', gap: 10, padding: 14 },
   title: { fontSize: 19, fontWeight: '800', color: '#0f172a' },
   sub: { fontSize: 11, color: '#64748b', marginTop: 2 },
   refreshBtn: { padding: 8, borderRadius: 10, backgroundColor: '#f0fdfa' },

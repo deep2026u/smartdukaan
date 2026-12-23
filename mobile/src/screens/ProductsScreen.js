@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { FlatList, Image, RefreshControl, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { MenuButton } from '../components/AppMenu';
 import { AlertTriangle, Edit3, Layers, Plus, ScanBarcode, Search, Trash2 } from 'lucide-react-native';
 import BulkAddModal from '../components/BulkAddModal';
 import ScannerModal from '../components/ScannerModal';
@@ -199,6 +200,7 @@ export default function ProductsScreen() {
   return (
     <SafeAreaView style={styles.safe} edges={['top']}>
       <View style={styles.header}>
+        <MenuButton />
         <View style={{ flex: 1 }}>
           <Text style={styles.title}>Products ({products.length})</Text>
           <Text style={styles.small}>Tap a product to change it</Text>
