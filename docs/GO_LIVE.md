@@ -16,7 +16,7 @@
 2. **Super admin:** run `npm run seed:admin` against the production database, once.
 3. **Missing Udhaar:** run `npm run repair:udhaar` in `backend`. It only lists Udhaar bills that never reached the customer's khata. Check the list, then run `npm run repair:udhaar -- --apply` to add them.
 4. **Web app.**
-5. **Mobile app:** `eas build --profile preview` for an APK, or `--profile production` for the Play Store. The version is now 1.3.0. The Play Store also needs a higher `versionCode` for each upload.
+5. **Mobile app:** `eas build --profile preview` for an APK, or `--profile production` for the Play Store. The version is now 1.4.0. The Play Store also needs a higher `versionCode` for each upload.
 
 The new backend still accepts mobile app 1.0.0. Mobile app 1.3.0 also works with the old backend: bills, returns, Udhaar, stock, products and staff were tested. The new web app does not, so keep this order.
 
