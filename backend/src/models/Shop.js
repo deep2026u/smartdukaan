@@ -11,6 +11,8 @@ const shopSchema = new mongoose.Schema(
     phone: { type: String, required: true, unique: true },
     gstin: { type: String, default: '', uppercase: true },
     upiId: { type: String, default: '' },
+    // UPI payments confirm themselves through the shop's own Razorpay account
+    razorpayOn: { type: Boolean, default: false },
     counterPrefix: { type: String, default: 'C1', uppercase: true },
     invoiceSeq: { type: Number, default: 1 },
     // Last used bill number per year and series, e.g. { 2026: { C1: 41 } }

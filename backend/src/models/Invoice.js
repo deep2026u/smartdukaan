@@ -64,6 +64,10 @@ const invoiceSchema = new mongoose.Schema(
       upiAmount: { type: Number, default: 0 },
       cardAmount: { type: Number, default: 0 },
       udhaarAmount: { type: Number, default: 0 },
+      // Set only by the server, after Razorpay said this money came
+      upiVerified: { type: Boolean },
+      razorpayPaymentId: { type: String },
+      qrRef: { type: String },
     },
     status: { type: String, enum: ['completed', 'returned', 'cancelled'], default: 'completed' },
     returns: { type: [itemReturnSchema], default: [] },

@@ -20,6 +20,7 @@ Roles are `owner`, `cashier` (with permission flags) and `super_admin` (separate
 | Mobile sync | `mobile/src/services/sync.js` |
 | Mobile storage | `mobile/src/services/sqlite.js` (`sqlite.web.js` is its browser twin; keep both interfaces the same) |
 | Bill upload, returns | `backend/src/controllers/billController.js` |
+| Razorpay (a shop's UPI payments) | `backend/src/utils/razorpay.js`, `backend/src/utils/qrPayments.js`, `services/razorpayQr.js` in `frontend/src` and `mobile/src` (twins; change them together) |
 | Sign-in checks | `backend/src/middleware/auth.js` |
 | Production configuration rules | `backend/src/config/env.js` |
 
@@ -31,6 +32,7 @@ The web and mobile sync code follow the same rules. Change them together.
 | --- | --- | --- |
 | backend | `MONGO_URI` | Database. Use a replica set (Atlas is one) so transactions work |
 | backend | `JWT_SECRET` | Signs logins. In production the API refuses to run if it is missing or the example value |
+| backend | `RAZORPAY_ENC_KEY` | Optional. Encrypts the shops' Razorpay secrets; without it `JWT_SECRET` is used. If the one in use changes, shops must enter their keys again |
 | backend | `CORS_ORIGIN` | Comma-separated web addresses allowed to call the API |
 | backend | `PORT` | Local port, default 5000 |
 | backend | `ALLOW_DEV_OTP` | `true` returns the reset OTP in the reply. Ignored in production |
@@ -71,6 +73,8 @@ All paths start with `/api`. Send `Authorization: Bearer <token>`. Errors look l
 | `POST /products`, `PUT /products/:id`, `DELETE /products/:id`, `POST /products/bulk-import` | `canManageProducts` |
 | `GET /bills` | Signed in; a cashier gets only their own counter |
 | `POST /bills/sync`, `POST /bills/:id/return` | `canBill`; a cashier can return only their own counter's bills |
+| `GET`, `PUT`, `DELETE /payments/razorpay`, `GET /payments/unbilled`, `POST /payments/unbilled/:ref/settle` | Owner |
+| `POST /payments/qr`, `GET /payments/qr/:ref`, `POST /payments/qr/:ref/close` | `canBill` |
 | `GET /customers` | Signed in |
 | `GET /customers/udhaar-transactions` | Signed in; without `canManageUdhaar`, only their own counter |
 | `POST /customers`, `POST /customers/:id/udhaar-payment`, `GET /customers/:id/ledger` | `canManageUdhaar` |
@@ -98,6 +102,14 @@ When a plan ends:
 - Every shop sent to the apps carries `planAccess` (`endsAt`, `stopsAt`, `limits`), so the rule also works offline.
 - `/bills/sync` reports a refused bill in `failed`; the device keeps it and it uploads after renewal. Bills made before the stop are accepted for 7 more days. Returns are always accepted.
 - Over a plan limit, staff and product requests get 403 `PLAN_LIMIT`.
+
+UPI payments that confirm themselves (Razorpay, optional for each shop):
+
+- Each shop enters its own keys. They are checked with Razorpay, then the secret is stored encrypted in `RazorpayAccount` and never sent back. `shop.razorpayOn` tells the apps to use it.
+- `POST /payments/qr` takes a `ref` made by the device and an `amount`. The same `ref` always gives the same single-use QR. The apps keep the `ref` with the cart and ask for its status every 3 seconds; there is no webhook to set up.
+- The bill carries `payment.qrRef`. While saving it, the server links the payment to that one bill and sets `upiVerified` and `razorpayPaymentId` only if the shop's own QR was paid, for that amount, with live keys. The same fields sent by a device are ignored.
+- Razorpay's errors are returned as 400, 409 or 424, never 401, because the apps sign out on a 401.
+- `RAZORPAY_BASE_URL` points tests at a stand-in server. It is ignored in production.
 
 Paging:
 
@@ -127,6 +139,9 @@ Paging:
 | Billing between midnight and 5:30 am | Counted on the shop's local date |
 | Udhaar bill saved by the old version without its khata entry | `npm run repair:udhaar` in `backend` lists them; add `-- --apply` to restore them |
 | Loose items | Stock kept to 3 decimals (1 gram) |
+| Customer pays the QR while the page is refreshed or the bill is closed | Found when **Take Payment** is opened again |
+| Bill changed after its QR was paid | The cashier takes the rest in cash, or leaves the money for the owner's list |
+| Paid in cash after the QR was shown | The QR is closed first, so the customer cannot pay twice |
 | Long receipts | Print completely, across pages |
 
 ## Screen text and Hindi
@@ -137,7 +152,7 @@ In the mobile app, use `components/Text.js`, `components/TextInput.js` and `Aler
 
 ## Tests
 
-`backend/tests/api.test.js` covers sign-in, permissions, shop separation, sync retries, returns, Udhaar, salary, stock, cash, plans and admin actions against a real MongoDB. There are no automated tests for the web or mobile apps in the repository.
+`backend/tests/api.test.js` covers sign-in, permissions, shop separation, sync retries, returns, Udhaar, salary, stock, cash, plans and admin actions against a real MongoDB. `backend/tests/razorpay.test.js` covers Razorpay against a stand-in server (`fakeRazorpay.mjs`). There are no automated tests for the web or mobile apps in the repository.
 
 ## Unused code
 

@@ -50,6 +50,7 @@ export default function InvoiceModal({ bill, shop, onClose, onNewBill, onReturnB
           returned: 'वापस आया',
           total: 'कुल राशि',
           payMode: 'भुगतान',
+          payId: 'भुगतान ID',
           thanks: 'खरीदारी के लिए धन्यवाद! फिर पधारें 🙏',
         }
       : {
@@ -66,6 +67,7 @@ export default function InvoiceModal({ bill, shop, onClose, onNewBill, onReturnB
           returned: 'Returned',
           total: 'GRAND TOTAL',
           payMode: 'Payment Mode',
+          payId: 'Payment ID',
           thanks: 'Thank you for shopping! Visit again 🙏',
         };
 
@@ -249,6 +251,12 @@ export default function InvoiceModal({ bill, shop, onClose, onNewBill, onReturnB
                   {paymentText(bill)}
                 </span>
               </div>
+              {bill.payment?.razorpayPaymentId && (
+                <div className="flex justify-between text-[11px] text-slate-500">
+                  <span>{labels.payId}</span>
+                  <span className="break-all">{bill.payment.razorpayPaymentId}</span>
+                </div>
+              )}
               {(bill.returns || []).map((r) => (
                 <div key={r.returnId} className="border-t border-dashed border-slate-200 pt-1 text-[11px] dark:border-slate-800">
                   {r.items.map((i, n) => (

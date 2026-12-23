@@ -7,7 +7,7 @@
   "scripts": {
     "dev": "node --watch src/server.js",
     "start": "node src/server.js",
-    "test": "node --test tests/api.test.js",
+    "test": "node --test tests/api.test.js tests/razorpay.test.js",
     "seed:admin": "node src/scripts/seedSuperAdmin.js",
     "repair:udhaar": "node src/scripts/repairUdhaar.js"
   },

@@ -28,6 +28,7 @@ On the live system, with a test shop:
 
 - [ ] Register, set up, add a product, make a bill, and print it **on the real receipt printer**
 - [ ] Scan the UPI QR with a phone and check the payee name
+- [ ] If a shop uses Razorpay: enter its Live keys in Settings → Shop & UPI, pay a ₹1 bill by UPI QR, and check that the bill saves itself and the money shows in Razorpay
 - [ ] Turn off the internet, make a bill, reload the page, reconnect, and check it uploads
 - [ ] Return a bill, then only one item of another bill; check stock and Udhaar
 - [ ] Print a bill from the phone
@@ -44,7 +45,8 @@ On the live system, with a test shop:
 | Limit | Effect |
 | --- | --- |
 | No SMS provider | Owners cannot reset their own password; support must do it |
-| No payment gateway | Plan payments are collected and approved by hand |
+| No payment gateway for plans | Plan payments to SmartDukaan are collected and approved by hand. Razorpay is only for a shop's own customers |
+| Razorpay tested only against a stand-in | Try real keys with a ₹1 bill before a shop relies on it. Mobile app 1.6.0 and older still need the confirm button |
 | Products saved with 12% or 28% GST | These rates ended on 22 September 2025. The app keeps them until you edit the product; ask your accountant for the right rate |
 
 **Good to know**

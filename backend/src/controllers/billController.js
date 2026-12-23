@@ -7,6 +7,7 @@ import { checkBillSums, takeItemsOff } from '../utils/billMath.js';
 import { recordInvoiceNumbers } from '../utils/invoiceSeq.js';
 import { runInTransaction } from '../utils/transaction.js';
 import { billGate } from '../utils/planAccess.js';
+import { claimQrPayment, refreshForBill } from '../utils/qrPayments.js';
 import {
   badRequest,
   cleanPhone,
@@ -257,6 +258,7 @@ async function saveBill(req, b, session, checkPlan) {
   const doc = toInvoiceDoc(req, b);
   checkPlan(doc.clientCreatedAt);
   await stampCosts(req, doc, session);
+  doc.payment = await claimQrPayment(req.businessId, clientTxnId, doc.payment, session);
   const [invoice] = await Invoice.create([doc], { session });
 
   // Made and returned before it ever synced: nothing left the shop, nothing is owed
@@ -313,10 +315,17 @@ export async function syncBills(req, res, next) {
     const syncedIds = [];
     const syncedNumbers = [];
     const failed = [];
+    let razorpayAnswers = true;
     for (const b of bills) {
       if (!b?.clientTxnId) {
         failed.push({ clientTxnId: '', message: 'Bill id is missing' });
         continue;
+      }
+      // Never holds up a bill: without an answer it is saved as confirmed by the cashier
+      if (razorpayAnswers) {
+        await refreshForBill(req.businessId, b).catch(() => {
+          razorpayAnswers = false;
+        });
       }
       try {
         try {

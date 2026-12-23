@@ -53,6 +53,13 @@ const BILL_STEPS = [
   'The owner or cashier then taps "Tap here after the money has come" and finishes the bill.',
 ];
 
+const AUTO_STEPS = [
+  'On the bill, choose UPI QR. The QR already has the bill amount.',
+  'The customer scans it and pays with any UPI app.',
+  'Razorpay tells SmartDukaan that the money came. The bill finishes by itself and the receipt opens.',
+  'If the internet or Razorpay does not work, your own UPI QR shows and a person must check the money.',
+];
+
 const CARD = 'rounded-3xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900';
 
 function Steps({ items }) {
@@ -126,7 +133,7 @@ export function PrinterGuide({ shop }) {
 }
 
 /** Where to find the UPI ID, and how a payment is confirmed on a bill. */
-export function UpiGuide() {
+export function UpiGuide({ automatic }) {
   return (
     <section className={`${CARD} grid gap-5 md:grid-cols-2`}>
       <div className="space-y-3">
@@ -135,10 +142,12 @@ export function UpiGuide() {
       </div>
       <div className="space-y-3">
         <h2 className="text-sm font-bold text-slate-900 dark:text-white">{tr('How a UPI payment is confirmed')}</h2>
-        <Steps items={BILL_STEPS} />
+        <Steps items={automatic ? AUTO_STEPS : BILL_STEPS} />
       </div>
       <p className="rounded-2xl bg-amber-50 px-4 py-3 text-sm font-semibold text-amber-900 md:col-span-2 dark:bg-amber-950/40 dark:text-amber-200">
-        {tr('SmartDukaan cannot see your bank account, so a person must always check that the money came.')}
+        {automatic
+          ? tr('A payment to your own UPI ID or QR stand is not seen by Razorpay. Only the QR on the bill confirms by itself.')
+          : tr('SmartDukaan cannot see your bank account, so a person must always check that the money came.')}
       </p>
     </section>
   );

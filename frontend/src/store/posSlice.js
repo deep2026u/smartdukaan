@@ -5,6 +5,7 @@ const initialState = {
   billDiscountType: 'flat', // 'flat' | 'percent'
   billDiscountValue: 0,
   customer: { name: '', phone: '' },
+  upiQr: null, // Razorpay QR made for this bill: { ref, amount, mode }
 };
 
 const posSlice = createSlice({
@@ -143,7 +144,11 @@ const posSlice = createSlice({
     setCustomer(state, action) {
       state.customer = { ...state.customer, ...action.payload };
     },
+    setUpiQr(state, action) {
+      state.upiQr = action.payload;
+    },
     clearCart(state) {
+      state.upiQr = null;
       state.items = [];
       state.billDiscountType = 'flat';
       state.billDiscountValue = 0;
@@ -151,6 +156,7 @@ const posSlice = createSlice({
     },
     restoreHeldBill(state, action) {
       const held = action.payload;
+      state.upiQr = held.upiQr || null;
       state.items = held.items || [];
       state.billDiscountType = held.billDiscountType || 'flat';
       state.billDiscountValue = held.billDiscountValue || 0;
@@ -197,6 +203,7 @@ export const {
   removeItem,
   setBillDiscount,
   setCustomer,
+  setUpiQr,
   clearCart,
   restoreHeldBill,
 } = posSlice.actions;

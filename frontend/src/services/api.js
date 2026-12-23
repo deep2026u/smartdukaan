@@ -63,6 +63,17 @@ export const billApi = {
   returnBill: (id, payload) => api.post(`/bills/${id}/return`, payload),
 };
 
+export const paymentApi = {
+  getAccount: () => api.get('/payments/razorpay'),
+  saveAccount: (payload) => api.put('/payments/razorpay', payload),
+  removeAccount: () => api.delete('/payments/razorpay'),
+  listUnbilled: () => api.get('/payments/unbilled'),
+  settleUnbilled: (ref) => api.post(`/payments/unbilled/${ref}/settle`),
+  startQr: (payload) => api.post('/payments/qr', payload, { timeout: 15000 }),
+  getQr: (ref) => api.get(`/payments/qr/${ref}`, { timeout: 15000 }),
+  closeQr: (ref) => api.post(`/payments/qr/${ref}/close`, undefined, { timeout: 10000 }),
+};
+
 export const customerApi = {
   list: () => api.get('/customers'),
   listUdhaarTransactions: () => api.get('/customers/udhaar-transactions'),

@@ -33,6 +33,7 @@ import { localDay } from '../utils/formatters';
 import { gstOptions } from '../utils/gst';
 import SupportContact from '../components/common/SupportContact';
 import PlanPanel from '../components/common/PlanPanel';
+import RazorpayCard from '../components/settings/RazorpayCard';
 import { PrinterGuide, UpiGuide } from '../components/settings/SetupGuides';
 import { tr } from '../utils/i18n';
 
@@ -487,8 +488,9 @@ export default function SettingsPage() {
               </p>
             )}
           </div>
-          <div className="lg:col-span-3">
-            <UpiGuide />
+          <div className="space-y-5 lg:col-span-3">
+            <UpiGuide automatic={Boolean(shop?.razorpayOn)} />
+            <RazorpayCard />
           </div>
         </div>
       )}

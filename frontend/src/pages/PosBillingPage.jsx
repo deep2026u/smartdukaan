@@ -30,6 +30,7 @@ import { PRODUCT_CATEGORIES } from '../utils/demoData';
 import { formatINR, quantityText } from '../utils/formatters';
 import { t, tr } from '../utils/i18n';
 import { planState, productsLeft } from '../utils/plan';
+import { paymentApi } from '../services/api';
 import { refreshShop } from '../services/shopUpdates';
 import {
   addPackedItem,
@@ -43,6 +44,7 @@ import {
   removeItem,
   setBillDiscount,
   setCustomer,
+  setUpiQr,
   clearCart,
   restoreHeldBill,
 } from '../store/posSlice';
@@ -322,6 +324,7 @@ export default function PosBillingPage() {
       billDiscountType: pos.billDiscountType,
       billDiscountValue: pos.billDiscountValue,
       customer: pos.customer,
+      upiQr: pos.upiQr || null,
       grandTotal: totals.grandTotal,
     };
     await db.heldBills.put(heldRecord);
@@ -341,7 +344,13 @@ export default function PosBillingPage() {
     dispatch(showToast({ message: tr('Bill opened again'), type: 'success' }));
   }
 
+  /** Nobody should pay the QR of a bill that was thrown away. If they just did, the owner sees it in Settings. */
+  const dropQr = (upiQr) => {
+    if (upiQr) paymentApi.closeQr(upiQr.ref).catch(() => {});
+  };
+
   async function handleDeleteHeld(id) {
+    dropQr((await db.heldBills.get(id))?.upiQr);
     await db.heldBills.delete(id);
     await loadData();
   }
@@ -415,7 +424,9 @@ export default function PosBillingPage() {
               <button
                 type="button"
                 onClick={() => {
-                  if (window.confirm(tr('Remove all items from this bill?'))) dispatch(clearCart());
+                  if (!window.confirm(tr('Remove all items from this bill?'))) return;
+                  dropQr(pos.upiQr);
+                  dispatch(clearCart());
                 }}
                 className="rounded-xl p-1.5 text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40"
                 title={t(lang, 'clearCart')}
@@ -991,6 +1002,8 @@ export default function PosBillingPage() {
         customer={pos.customer}
         onCustomerChange={(patch) => dispatch(setCustomer(patch))}
         onCompleteBill={handleCompleteBill}
+        upiQr={pos.upiQr || null}
+        onUpiQrChange={(qr) => dispatch(setUpiQr(qr))}
       />
 
       <InvoiceModal

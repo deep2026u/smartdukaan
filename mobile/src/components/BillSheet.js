@@ -152,6 +152,7 @@ export default function BillSheet({ bill: opened, onClose }) {
         />
       ))}
       {paid.length === 0 && <Line label="Paid by" value={payModeLabel(bill.payment?.mode)} />}
+      {bill.payment?.razorpayPaymentId ? <Line label="Payment ID" value={bill.payment.razorpayPaymentId} /> : null}
       {change > 0 && <Line label="Change given back" value={formatINR(change)} />}
       {(bill.returns || []).map((r) => (
         <View key={r.returnId} style={[styles.box, { backgroundColor: '#fef2f2' }]}>

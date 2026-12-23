@@ -19,7 +19,7 @@ If the platform requires approval, you can sign in once your shop is approved.
    - A bill you have started is still there after closing or refreshing the app.
 2. Tap **Take Payment** and choose how the customer paid. The name and mobile number are optional, except for Udhaar:
    - **Cash**: enter the amount received to see the change.
-   - **UPI QR**: show the QR, then confirm once the money has actually arrived. The app cannot check your bank for you.
+   - **UPI QR**: show the QR, then confirm once the money has actually arrived. The app cannot check your bank for you. If the owner has turned on Razorpay, the bill finishes by itself; see below.
    - **Card** or **Cash + UPI** (part cash, part UPI): web app only.
    - **Udhaar**: adds the amount to the customer's khata. The name and a 10-digit mobile number are required. If the customer pays a part now, enter it under **Paying now**; only the rest goes on Udhaar.
 3. Print the bill, or send it on WhatsApp. **Settings → Printer** (web app) shows which printer to buy, how to connect it, and prints a test bill. **Settings → Shop & UPI** shows how to set the payment QR.
@@ -27,6 +27,22 @@ If the platform requires approval, you can sign in once your shop is approved.
 Totals are rounded to whole rupees. You can turn this off in the web app's settings.
 
 **Hold** (web app) parks a bill so you can serve someone else.
+
+### Bills that finish by themselves after a UPI payment
+
+This is optional. The owner turns it on in the web app; it then works in the web app and in mobile app versions made after 1.6.0. It needs the shop's own Razorpay account. Razorpay takes a fee from each payment, usually 2% + GST, and sends the money to your bank later.
+
+1. Make an account at razorpay.com and finish the KYC with your PAN and bank account.
+2. Ask Razorpay Support to turn on **QR Codes** for the account.
+3. In Razorpay, open **Account & Settings → API Keys** and generate a Live key.
+4. In the SmartDukaan web app, open **Settings → Shop & UPI**, enter the Key ID and Key Secret, and tap **Turn on**. Never send the secret to anyone.
+5. Make a ₹1 bill, choose **UPI QR** and pay it. The bill should save itself and open the receipt.
+
+- It also works for **Cash + UPI** (web app) and for a part paid by UPI on an Udhaar bill.
+- Without internet, or if Razorpay does not answer, your own UPI QR and the confirm button are shown instead.
+- Only the QR on the bill is confirmed. Money sent to your own UPI ID or QR stand is not.
+- If money comes but no bill is made, it is listed in **Settings → Shop & UPI** (web app) for the owner.
+- When goods come back, return the customer's money yourself: in cash, or as a refund on the Razorpay website.
 
 ## Without internet
 

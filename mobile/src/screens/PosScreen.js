@@ -12,6 +12,7 @@ import {
 import Text from '../components/Text';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import QtyInput from '../components/QtyInput';
+import { PaidOtherAmount, RazorpayQr, sameAmount } from '../components/RazorpayQr';
 import ScannerModal from '../components/ScannerModal';
 import Sheet from '../components/Sheet';
 import TextInput from '../components/TextInput';
@@ -32,6 +33,8 @@ import {
   Printer,
   ShoppingBag,
 } from 'lucide-react-native';
+import { mobileApi } from '../services/api';
+import { useRazorpayQr } from '../services/razorpayQr';
 import { useAppStore } from '../store/useAppStore';
 import { computeCartTotals, gramsForAmount, itemQuantity } from '../utils/billMath';
 import { nameIn, useLang } from '../utils/i18n';
@@ -48,6 +51,7 @@ import {
   toNumber,
 } from '../utils/formatters';
 
+const QR_WAIT_MS = 700; // items can still be changed under the QR, so wait until the total settles
 const BLANK = { id: 'blank' }; // fills the second column when the last row has one product
 
 const PLAN_NOTICE = {
@@ -105,6 +109,8 @@ export default function PosScreen() {
   const [custName, setCustName] = useState('');
   const [custPhone, setCustPhone] = useState('');
   const [completedBill, setCompletedBill] = useState(null);
+  const [upiQr, setUpiQr] = useState(null); // Razorpay QR made for this bill: { ref, amount, mode }
+  const [finishing, setFinishing] = useState(false);
 
   const filteredProducts = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -155,6 +161,21 @@ export default function PosScreen() {
   const restOnUdhaar = Math.max(0, round2(totals.grandTotal - paidNowNum));
   const upiAmount = payMode === 'udhaar' ? paidNowNum : totals.grandTotal;
 
+  // Razorpay tells us by itself when the money came, if the owner turned it on in the web app
+  const usesRazorpay = Boolean(shop?.razorpayOn) && canBill;
+  const upiNeeded =
+    payMode === 'upi'
+      ? totals.grandTotal
+      : payMode === 'udhaar' && paidNowBy === 'upi' && restOnUdhaar > 0
+        ? paidNowNum
+        : 0;
+  const razorpay = useRazorpayQr({ active: cartOpen && usesRazorpay, saved: upiQr, onSaved: setUpiQr });
+  const { view: qrView, show: showQr, reset: resetQr } = razorpay;
+  const autoQr = usesRazorpay && !razorpay.failed && upiNeeded >= 1;
+  const qrPaid = qrView?.status === 'paid' && !qrView.used;
+  const qrMatches = qrPaid && sameAmount(qrView.amount, upiNeeded);
+  const paidOther = qrPaid && !qrMatches && totals.items.length > 0;
+
   // The bill being made survives the app being closed, for a day and only for the same person
   const cartKey = `sd_mob_cart:${user?.id || user?._id || ''}`;
   useEffect(() => {
@@ -169,6 +190,15 @@ export default function PosScreen() {
         setDiscountType(saved.discountType || 'flat');
         setCustName(saved.custName || '');
         setCustPhone(saved.custPhone || '');
+        if (saved.upiQr) {
+          // The customer may have paid while the app was closed
+          setUpiQr(saved.upiQr);
+          setPayMode(saved.upiQr.mode);
+          if (saved.upiQr.mode === 'udhaar') {
+            setPaidNow(String(saved.upiQr.amount));
+            setPaidNowBy('upi');
+          }
+        }
       })
       .catch(() => {})
       .finally(() => current && setCartLoaded(true));
@@ -179,10 +209,36 @@ export default function PosScreen() {
   useEffect(() => {
     if (!cartLoaded) return;
     const save = cart.length
-      ? AsyncStorage.setItem(cartKey, JSON.stringify({ at: Date.now(), cart, discount, discountType, custName, custPhone }))
+      ? AsyncStorage.setItem(cartKey, JSON.stringify({ at: Date.now(), cart, discount, discountType, custName, custPhone, upiQr }))
       : AsyncStorage.removeItem(cartKey);
     save.catch(() => {});
-  }, [cartLoaded, cartKey, cart, discount, discountType, custName, custPhone]);
+  }, [cartLoaded, cartKey, cart, discount, discountType, custName, custPhone, upiQr]);
+
+  // Nobody should pay the QR of a bill that was emptied. If they just did, the owner sees it in the web app.
+  useEffect(() => {
+    if (!cartLoaded || cart.length || !upiQr) return;
+    mobileApi.closeQr(upiQr.ref).catch(() => {});
+    setUpiQr(null);
+  }, [cartLoaded, cart.length, upiQr]);
+
+  useEffect(() => {
+    if (cartOpen) resetQr();
+  }, [cartOpen, resetQr]);
+
+  // UPI for the whole bill needs no choice, so its QR shows at once
+  const makeQrNow =
+    cartOpen &&
+    autoQr &&
+    payMode === 'upi' &&
+    !razorpay.busy &&
+    !finishing &&
+    !qrPaid &&
+    (!upiQr || !sameAmount(upiQr.amount, upiNeeded) || Boolean(qrView?.used));
+  useEffect(() => {
+    if (!makeQrNow) return undefined;
+    const timer = setTimeout(() => showQr(upiNeeded, 'upi'), QR_WAIT_MS);
+    return () => clearTimeout(timer);
+  }, [makeQrNow, showQr, upiNeeded]);
 
   // A UPI payment confirmed for one amount says nothing about another
   useEffect(() => setUpiConfirmed(false), [upiAmount, payMode, paidNowBy]);
@@ -305,62 +361,93 @@ export default function PosScreen() {
     setManualOpen(false);
   }
 
-  async function handleCheckout() {
-    if (totals.items.length === 0 || saving.current) return;
-    if (!canBill) {
-      Alert.alert('Not Allowed', 'The shop owner has turned off billing for your account.');
-      return;
-    }
+  /** Why the bill cannot be finished yet, as the title and text of a message, or null. */
+  function checkoutProblem() {
+    if (!canBill) return ['Not Allowed', 'The shop owner has turned off billing for your account.'];
     const phoneDigits = custPhone.replace(/\D/g, '').length;
     if (phoneDigits < 10 && (phoneDigits > 0 || payMode === 'udhaar')) {
-      Alert.alert(
+      return [
         'Check Mobile Number',
         payMode === 'udhaar'
           ? "Udhaar needs the customer's 10-digit mobile number."
           : 'Enter all 10 digits, or leave the mobile number empty.',
-      );
-      return;
+      ];
     }
     if (payMode === 'udhaar' && restOnUdhaar <= 0) {
-      Alert.alert('Nothing Left for Udhaar', 'This pays the whole bill. Choose Cash or UPI instead.');
-      return;
+      return ['Nothing Left for Udhaar', 'This pays the whole bill. Choose Cash or UPI instead.'];
     }
-    if ((payMode === 'upi' || (payMode === 'udhaar' && paidNowNum > 0 && paidNowBy === 'upi')) && !upiConfirmed) {
-      Alert.alert('Confirm UPI', 'Please tap "Confirm UPI Payment Received" first.');
-      return;
+    const needsUpi = payMode === 'upi' || (payMode === 'udhaar' && paidNowNum > 0 && paidNowBy === 'upi');
+    if (needsUpi && !upiConfirmed && !qrMatches) {
+      return autoQr
+        ? ['Not Paid Yet', 'The bill will finish by itself when the customer pays. If they paid another way, check the money and tap the yellow button.']
+        : ['Confirm UPI', 'Please tap "Confirm UPI Payment Received" first.'];
     }
     if (payMode === 'udhaar' && !custName.trim()) {
-      Alert.alert('Customer Name Required', 'Enter Customer Name for Udhaar.');
-      return;
+      return ['Customer Name Required', 'Enter Customer Name for Udhaar.'];
     }
-
-    const tendered = cashTendered.trim() === '' ? totals.grandTotal : round2(toNumber(cashTendered) || 0);
     if (payMode === 'cash' && tendered < totals.grandTotal) {
-      Alert.alert('Cash Is Short', `Received ${formatINR(tendered)} of ${formatINR(totals.grandTotal)}.`);
-      return;
+      return ['Cash Is Short', `Received ${formatINR(tendered)} of ${formatINR(totals.grandTotal)}.`];
     }
-    const changeReturned = Math.max(0, Math.round((tendered - totals.grandTotal) * 100) / 100);
-    const payment =
-      payMode === 'cash'
-        ? {
-            mode: 'cash',
-            status: 'paid',
-            cashAmount: totals.grandTotal,
-            cashTendered: tendered,
-            changeReturned,
-            upiAmount: 0,
-          }
-        : payMode === 'upi'
-          ? { mode: 'upi', status: 'paid', cashAmount: 0, upiAmount: totals.grandTotal }
-          : {
-              mode: 'udhaar',
-              status: 'credit',
-              cashAmount: paidNowBy === 'cash' ? paidNowNum : 0,
-              upiAmount: paidNowBy === 'upi' ? paidNowNum : 0,
-              udhaarAmount: restOnUdhaar,
-            };
+    return null;
+  }
 
+  const tendered = cashTendered.trim() === '' ? totals.grandTotal : round2(toNumber(cashTendered) || 0);
+
+  const chosenPayment = () =>
+    payMode === 'cash'
+      ? {
+          mode: 'cash',
+          status: 'paid',
+          cashAmount: totals.grandTotal,
+          cashTendered: tendered,
+          changeReturned: Math.max(0, round2(tendered - totals.grandTotal)),
+          upiAmount: 0,
+        }
+      : payMode === 'upi'
+        ? { mode: 'upi', status: 'paid', cashAmount: 0, upiAmount: totals.grandTotal }
+        : {
+            mode: 'udhaar',
+            status: 'credit',
+            cashAmount: paidNowBy === 'cash' ? paidNowNum : 0,
+            upiAmount: paidNowBy === 'upi' ? paidNowNum : 0,
+            udhaarAmount: restOnUdhaar,
+          };
+
+  /** One bill at a time: neither a second tap nor a payment that arrives meanwhile starts another. */
+  async function once(task) {
+    if (saving.current || totals.items.length === 0) return;
     saving.current = true;
+    setFinishing(true);
+    try {
+      await task();
+    } finally {
+      saving.current = false;
+      setFinishing(false);
+    }
+  }
+
+  const handleCheckout = () =>
+    once(async () => {
+      const problem = checkoutProblem();
+      if (problem) {
+        Alert.alert(...problem);
+        return;
+      }
+      let qr = qrView;
+      if (usesRazorpay && upiQr && !qrPaid) {
+        // Finished another way: stop the QR first, so the customer cannot pay twice
+        qr = (await razorpay.stop()) || qr;
+        if (qr?.status === 'paid' && !qr.used && !sameAmount(qr.amount, upiNeeded)) return;
+      }
+      await saveBill(chosenPayment(), qr);
+    });
+
+  async function saveBill(payment, qr) {
+    // The server checks this again with Razorpay before it calls the bill verified
+    if (upiQr && !razorpay.failed && sameAmount(upiQr.amount, payment.upiAmount)) {
+      payment.qrRef = upiQr.ref;
+      if (qr?.status === 'paid' && !qr.test) payment.razorpayPaymentId = qr.paymentId;
+    }
     let bill;
     try {
       // The shop may have renewed since this phone last asked
@@ -376,11 +463,10 @@ export default function PosScreen() {
     } catch (err) {
       Alert.alert('Bill Not Saved', `Nothing was recorded. Please try again. (${err.message})`);
       return;
-    } finally {
-      saving.current = false;
     }
 
     setCart([]);
+    setUpiQr(null);
     setCustName('');
     setCustPhone('');
     setCashTendered('');
@@ -394,6 +480,34 @@ export default function PosScreen() {
     setCartOpen(false);
     setCompletedBill(bill);
   }
+
+  // The money came: finish the bill without a tap, once for each payment
+  const autoFinished = useRef('');
+  const finishRef = useRef(null);
+  useEffect(() => {
+    finishRef.current = () => once(() => saveBill(chosenPayment(), qrView));
+  });
+  const finishNow = cartOpen && qrMatches && !finishing && !checkoutProblem();
+  useEffect(() => {
+    if (!finishNow || autoFinished.current === qrView.ref) return;
+    autoFinished.current = qrView.ref;
+    finishRef.current();
+  }, [finishNow, qrView]);
+
+  const showQrButton = (
+    <RazorpayQr
+      amount={upiNeeded}
+      view={qrView}
+      problem={razorpay.problem}
+      busy={razorpay.busy}
+      buttonText={
+        payMode === 'udhaar' && !(upiQr && sameAmount(upiQr.amount, upiNeeded))
+          ? `Show the QR for ${formatINR(upiNeeded)}`
+          : ''
+      }
+      onShow={() => showQr(upiNeeded, payMode)}
+    />
+  );
 
   const shopUpiId = String(shop?.upiId || '').trim();
   const upiUri = `upi://pay?pa=${encodeURIComponent(shopUpiId)}&pn=${encodeURIComponent(shop?.name || 'SmartDukaan')}&am=${upiAmount.toFixed(2)}&cu=INR`;
@@ -898,7 +1012,36 @@ export default function PosScreen() {
                 ))}
               </View>
 
-              {payMode === 'cash' && (
+              {paidOther && (
+                <PaidOtherAmount
+                  paid={qrView.amount}
+                  total={totals.grandTotal}
+                  disabled={finishing}
+                  onUse={(rest) => {
+                    if (rest === 0) {
+                      setPayMode('upi');
+                      return;
+                    }
+                    const digits = custPhone.replace(/\D/g, '').length;
+                    if (digits > 0 && digits < 10) {
+                      Alert.alert('Check Mobile Number', 'Enter all 10 digits, or leave the mobile number empty.');
+                      return;
+                    }
+                    once(() =>
+                      saveBill(
+                        { mode: 'split', status: 'paid', cashAmount: rest, upiAmount: qrView.amount },
+                        qrView
+                      )
+                    );
+                  }}
+                  onDismiss={() => {
+                    setPayMode('cash');
+                    setUpiQr(null);
+                  }}
+                />
+              )}
+
+              {!paidOther && payMode === 'cash' && (
                 <View style={styles.payBox}>
                   <Text style={styles.label}>Cash Received (₹)</Text>
                   <TextInput
@@ -942,9 +1085,20 @@ export default function PosScreen() {
                 </View>
               )}
 
-              {(payMode === 'upi' || (payMode === 'udhaar' && paidNowNum > 0 && paidNowBy === 'upi')) && (
+              {!paidOther && (payMode === 'upi' || (payMode === 'udhaar' && paidNowNum > 0 && paidNowBy === 'upi')) && (
                 <View style={[styles.payBox, { alignItems: 'center' }]}>
-                  {shopUpiId ? (
+                  {usesRazorpay && razorpay.failed && (
+                    <View style={{ gap: 6, marginBottom: 12, alignItems: 'center' }}>
+                      <Text style={styles.qrProblem}>{razorpay.problem}</Text>
+                      <Text style={styles.qrProblem}>Use this QR and check yourself that the money came.</Text>
+                      <TouchableOpacity onPress={() => showQr(upiNeeded, payMode)} hitSlop={8}>
+                        <Text style={[styles.qrProblem, { textDecorationLine: 'underline' }]}>Try Razorpay again</Text>
+                      </TouchableOpacity>
+                    </View>
+                  )}
+                  {autoQr ? (
+                    showQrButton
+                  ) : shopUpiId ? (
                     <>
                       <QRCode value={upiUri} size={140} />
                       <Text style={{ fontSize: 12, color: '#475569', marginTop: 8 }}>
@@ -967,7 +1121,11 @@ export default function PosScreen() {
                     <Text
                       style={{ fontWeight: '700', fontSize: 12, color: upiConfirmed ? '#047857' : '#92400e' }}
                     >
-                      {upiConfirmed ? '✓ Payment Verified' : 'Tap to Confirm UPI Payment Received'}
+                      {upiConfirmed
+                        ? '✓ Payment Verified'
+                        : autoQr
+                          ? 'Paid another way? Check the money, then tap here'
+                          : 'Tap to Confirm UPI Payment Received'}
                     </Text>
                   </TouchableOpacity>
                 </View>
@@ -978,7 +1136,7 @@ export default function PosScreen() {
               <Button
                 title={`Complete Bill • ${formatINR(totals.grandTotal)}`}
                 icon={CheckCircle2}
-                disabled={totals.items.length === 0}
+                disabled={totals.items.length === 0 || finishing || paidOther}
                 onPress={handleCheckout}
               />
             </View>
@@ -1195,6 +1353,7 @@ const styles = StyleSheet.create({
   },
   payBox: { backgroundColor: '#f8fafc', borderRadius: 16, padding: 14, marginBottom: 16 },
   label: { fontSize: 12, fontWeight: '600', color: '#475569', marginBottom: 6 },
+  qrProblem: { fontSize: 12, fontWeight: '700', color: '#92400e', textAlign: 'center' },
   upiConfirmBtn: {
     marginTop: 12,
     paddingVertical: 10,

@@ -8,6 +8,7 @@ import authRoutes from './routes/authRoutes.js';
 import shopRoutes from './routes/shopRoutes.js';
 import productRoutes from './routes/productRoutes.js';
 import billRoutes from './routes/billRoutes.js';
+import paymentRoutes from './routes/paymentRoutes.js';
 import customerRoutes from './routes/customerRoutes.js';
 import salaryRoutes from './routes/salaryRoutes.js';
 import staffRoutes from './routes/staffRoutes.js';
@@ -62,6 +63,7 @@ export function createApp(io = null) {
   app.use('/api/shop', shopRoutes);
   app.use('/api/products', productRoutes);
   app.use('/api/bills', billRoutes);
+  app.use('/api/payments', paymentRoutes);
   app.use('/api/customers', customerRoutes);
   app.use('/api/staff', staffRoutes);
   app.use('/api/salary', salaryRoutes);

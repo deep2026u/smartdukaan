@@ -11,12 +11,12 @@ const dateTime = (iso) =>
 const WORDS = {
   en: {
     bill: 'Bill', customer: 'Customer', item: 'Item', qty: 'Qty', amount: 'Amt', subtotal: 'Subtotal', discount: 'Discount',
-    gstIn: 'Incl. GST', gst: 'GST', roundOff: 'Round off', total: 'TOTAL', paid: 'Paid by', returned: 'Returned',
+    gstIn: 'Incl. GST', gst: 'GST', roundOff: 'Round off', total: 'TOTAL', paid: 'Paid by', payId: 'Payment ID', returned: 'Returned',
     cancelled: 'THIS BILL WAS RETURNED', thanks: 'Thank you! Visit again', saved: 'You saved on MRP',
   },
   hi: {
     bill: 'बिल नं.', customer: 'ग्राहक', item: 'सामान', qty: 'मात्रा', amount: 'राशि', subtotal: 'उप-योग', discount: 'छूट',
-    gstIn: 'GST शामिल', gst: 'GST', roundOff: 'राउंड ऑफ', total: 'कुल', paid: 'भुगतान', returned: 'वापस आया',
+    gstIn: 'GST शामिल', gst: 'GST', roundOff: 'राउंड ऑफ', total: 'कुल', paid: 'भुगतान', payId: 'भुगतान ID', returned: 'वापस आया',
     cancelled: 'यह बिल वापस हो चुका है', thanks: 'धन्यवाद! फिर पधारें', saved: 'MRP पर आपकी बचत',
   },
 };
@@ -70,6 +70,7 @@ ${bill.gstTotal > 0 ? row(bill.gstMode === 'exclusive' ? w.gst : w.gstIn, format
 ${Number(bill.roundOff) ? row(w.roundOff, formatINR(bill.roundOff)) : ''}
 ${row(w.total, formatINR(bill.grandTotal), 'h2')}
 ${row(w.paid, paymentText(bill))}
+${bill.payment?.razorpayPaymentId ? row(w.payId, bill.payment.razorpayPaymentId) : ''}
 ${saved >= 1 && shop?.showMrpSavings !== false ? row(w.saved, formatINR(Math.round(saved))) : ''}
 ${returned}<hr>
 <div class="c">${safe(shop?.receiptFooter || w.thanks)}</div>
