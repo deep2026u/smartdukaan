@@ -47,6 +47,8 @@ export const mobileApi = {
   resetPassword: (payload) => api.post('/auth/reset-password', payload),
   registerDevice: (deviceId, timeout) => api.post('/shop/device', { deviceId }, timeout ? { timeout } : undefined),
   getShopProfile: () => api.get('/shop/profile'),
+  updateShopProfile: (payload) => api.put('/shop/profile', payload),
+  getSubscription: () => api.get('/subscription'),
   listProducts: (params) => api.get('/products', { params }),
   saveProduct: (product) =>
     product._id ? api.put(`/products/${product._id}`, product) : api.post('/products', product),

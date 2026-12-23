@@ -163,6 +163,14 @@ export const useAppStore = create((set, get) => ({
     return shop;
   },
 
+  async updateShopProfile(payload) {
+    const { data } = await mobileApi.updateShopProfile(payload);
+    const shop = { ...DEFAULT_SHOP, ...data.shop };
+    await sqliteDb.atomic(() => sqliteDb.saveShop(shop));
+    set({ shop });
+    return shop;
+  },
+
   /** Shows a local change at once and uploads it; tells the user if the server refuses it. */
   async finishChange() {
     await get().reloadFromSqlite();

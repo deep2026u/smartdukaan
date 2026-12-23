@@ -18,7 +18,6 @@ import {
 import AppMenu, { MenuProvider } from '../components/AppMenu';
 import { confirmLogout, useAppStore } from '../store/useAppStore';
 import { counterOf, isOwnerUser } from '../utils/access';
-import { openLink } from '../utils/dialogs';
 import { t, useLang } from '../utils/i18n';
 import LoginScreen from '../screens/LoginScreen';
 import DashboardScreen from '../screens/DashboardScreen';
@@ -29,9 +28,9 @@ import CustomersScreen from '../screens/CustomersScreen';
 import BillsScreen from '../screens/BillsScreen';
 import StaffScreen from '../screens/StaffScreen';
 import SalaryScreen from '../screens/SalaryScreen';
+import SettingsScreen from '../screens/SettingsScreen';
 
 const Tab = createBottomTabNavigator();
-const WEB_SETTINGS = 'https://smartdukaan-beige.vercel.app/settings';
 const Nothing = () => null;
 
 /** Every page this person may open. `bottom` pages also have a button in the bottom bar. */
@@ -48,6 +47,7 @@ function pagesFor(user) {
     { name: 'Stock', label: 'Stock & Suppliers', group: 'Shop', icon: Boxes, screen: StockScreen, show: products },
     { name: 'Staff', label: 'Staff', group: 'Manage', icon: Users, screen: StaffScreen, show: isOwner },
     { name: 'Salary', label: 'Staff Salary', group: 'Manage', icon: IndianRupee, screen: SalaryScreen, show: isOwner },
+    { name: 'Settings', label: 'Shop Settings & Plan', group: 'Manage', icon: Settings, screen: SettingsScreen, show: isOwner },
   ].filter((p) => p.show);
 }
 
@@ -90,19 +90,6 @@ export default function AppNavigator() {
         })),
     }))
     .filter((g) => g.items.length > 0);
-  if (isOwner) {
-    groups[groups.length - 1].items.push({
-      name: 'WebSettings',
-      label: 'Shop Settings & Plan',
-      hint: 'Opens the website',
-      icon: Settings,
-      external: true,
-      onPress: () => {
-        closeMenu();
-        openLink(WEB_SETTINGS);
-      },
-    });
-  }
 
   return (
     <MenuProvider value={() => setMenuOpen(true)}>
