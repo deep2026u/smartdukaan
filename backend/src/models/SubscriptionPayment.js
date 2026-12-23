@@ -21,11 +21,20 @@ const subscriptionPaymentSchema = new mongoose.Schema(
     notes: { type: String, default: '' },
     paidAt: { type: Date, default: null },
     refundedAt: { type: Date, default: null },
+    // What the shop had before this payment started its plan, and when that plan ends
+    previousPlan: { type: String, default: '' },
+    previousEndsAt: { type: Date, default: null },
+    planEndsAt: { type: Date, default: null },
   },
   { timestamps: true }
 );
 
 subscriptionPaymentSchema.index({ createdAt: -1 });
 subscriptionPaymentSchema.index({ status: 1, paidAt: -1 });
+// A shop has at most one open request
+subscriptionPaymentSchema.index(
+  { businessId: 1 },
+  { name: 'one_pending_per_shop', unique: true, partialFilterExpression: { status: 'pending' } }
+);
 
 export default mongoose.model('SubscriptionPayment', subscriptionPaymentSchema);

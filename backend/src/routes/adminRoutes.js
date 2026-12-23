@@ -22,6 +22,8 @@ import {
   updateTicket,
   listAnnouncements,
   createAnnouncement,
+  deleteAnnouncement,
+  getWaitingCounts,
   listAuditLogs,
   getPlatformSettings,
   updatePlatformSettings,
@@ -51,6 +53,7 @@ router.post('/auth/logout', adminLogout);
 
 // Dashboard analytics (real DB records only)
 router.get('/dashboard', getAdminDashboard);
+router.get('/waiting', getWaitingCounts);
 
 // Global search across shops, users, and payments
 router.get('/search', globalSearch);
@@ -79,6 +82,7 @@ router.patch('/tickets/:id', updateTicket);
 
 router.get('/announcements', listAnnouncements);
 router.post('/announcements', createAnnouncement);
+router.delete('/announcements/:id', deleteAnnouncement);
 
 // Audit Logs (read-only immutable trail) & Platform Settings
 router.get('/audit-logs', listAuditLogs);

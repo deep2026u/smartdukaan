@@ -17,7 +17,7 @@ export function signToken(user) {
   );
 }
 
-export function signAdminToken(user) {
+export function signAdminToken(user, hours = 12) {
   return jwt.sign(
     {
       userId: user._id,
@@ -28,7 +28,7 @@ export function signAdminToken(user) {
       tv: user.tokenVersion || 0,
     },
     getJwtSecret(),
-    { expiresIn: '12h' }
+    { expiresIn: `${hours}h` }
   );
 }
 

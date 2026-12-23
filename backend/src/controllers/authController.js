@@ -3,11 +3,11 @@ import bcrypt from 'bcryptjs';
 import Shop from '../models/Shop.js';
 import User from '../models/User.js';
 import ActivityLog from '../models/ActivityLog.js';
-import PlatformSetting from '../models/PlatformSetting.js';
 import { allowDevOtp } from '../config/env.js';
 import { shopBlockReason, signToken } from '../middleware/auth.js';
 import { createAttemptLimiter } from '../utils/attemptLimiter.js';
-import { loadShopWithSeqs } from '../utils/invoiceSeq.js';
+import { getSettings } from '../utils/platformSettings.js';
+import { loadShopForClient, shopForClient } from '../utils/planAccess.js';
 import { cleanPhone as toPhone } from '../utils/validation.js';
 
 const WINDOW_MS = 15 * 60 * 1000;
@@ -28,12 +28,12 @@ export async function registerShop(req, res, next) {
     if (registrations.isBlocked(req.ip)) {
       return res.status(429).json({ message: 'Too many registrations from here. Try again in an hour.' });
     }
-    const settings = await PlatformSetting.findOne({ key: 'default' }).lean();
-    if (settings?.allowNewRegistrations === false) {
+    const settings = await getSettings();
+    if (!settings.allowNewRegistrations) {
       return res.status(403).json({ message: 'New shop registrations are closed right now.' });
     }
-    const needsApproval = Boolean(settings?.requireShopApproval);
-    const trialDays = Math.max(0, Number(settings?.defaultTrialDays ?? 14));
+    const needsApproval = settings.requireShopApproval;
+    const trialDays = settings.defaultTrialDays;
 
     if (!ownerName || !shopName || !phone || !password) {
       return res.status(400).json({ message: 'ownerName, shopName, phone and password are required' });
@@ -140,7 +140,7 @@ export async function registerShop(req, res, next) {
         permissions: user.permissions,
         businessId,
       },
-      shop,
+      shop: await shopForClient(shop),
     });
   } catch (err) {
     next(err);
@@ -175,13 +175,13 @@ export async function login(req, res, next) {
     if (!user.isActive) {
       return res.status(403).json({
         message:
-          user.role === 'owner'
+          user.role === 'owner' || user.suspendedByAdmin
             ? 'This account has been disabled. Please contact SmartDukaan support.'
             : 'Your staff account has been disabled by the shop owner.',
       });
     }
 
-    const shop = await loadShopWithSeqs(user.businessId);
+    const shop = await loadShopForClient(user.businessId);
     const blocked = shopBlockReason(shop);
     if (blocked) return res.status(403).json(blocked);
 
@@ -219,7 +219,7 @@ export async function login(req, res, next) {
 export async function getMe(req, res, next) {
   try {
     const user = await User.findById(req.user.userId).select('-passwordHash');
-    const shop = await loadShopWithSeqs(req.businessId);
+    const shop = await loadShopForClient(req.businessId);
     res.json({ user, shop });
   } catch (err) {
     next(err);

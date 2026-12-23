@@ -2,114 +2,81 @@ import SubscriptionPlan from '../models/SubscriptionPlan.js';
 import SubscriptionPayment from '../models/SubscriptionPayment.js';
 import Shop from '../models/Shop.js';
 import { logAdminAction } from './adminAuthController.js';
-import { escapeRegex } from '../utils/validation.js';
-
-const DAY_MS = 24 * 60 * 60 * 1000;
-
-const DEFAULT_PLANS = [
-  {
-    code: 'FREE',
-    name: 'Free Plan',
-    monthlyPrice: 0,
-    annualPrice: 0,
-    trialDays: 14,
-    maxStaff: 1,
-    maxCounters: 1,
-    maxProducts: 200,
-    features: ['1 Counter', '1 Owner Login', 'Offline Billing', 'WhatsApp Receipts'],
-    isActive: true,
-  },
-  {
-    code: 'BASIC',
-    name: 'Basic Kirana',
-    monthlyPrice: 299,
-    annualPrice: 2990,
-    trialDays: 14,
-    maxStaff: 2,
-    maxCounters: 2,
-    maxProducts: 2000,
-    features: ['2 Counters', '2 Staff Logins', 'Cloud Sync', 'Udhaar Khata'],
-    isActive: true,
-  },
-  {
-    code: 'PREMIUM',
-    name: 'Premium Store',
-    monthlyPrice: 599,
-    annualPrice: 5990,
-    trialDays: 14,
-    maxStaff: 5,
-    maxCounters: 5,
-    maxProducts: 10000,
-    features: ['5 Counters', '5 Staff Logins', 'GST Reports', 'Stock & Suppliers'],
-    isActive: true,
-  },
-  {
-    code: 'ENTERPRISE',
-    name: 'Enterprise',
-    monthlyPrice: 1499,
-    annualPrice: 14990,
-    trialDays: 30,
-    maxStaff: 25,
-    maxCounters: 15,
-    maxProducts: 50000,
-    features: ['Unlimited Support', 'Multi-Counter Analytics', 'Priority Onboarding'],
-    isActive: true,
-  },
-];
-
-async function ensureDefaultPlans() {
-  const count = await SubscriptionPlan.countDocuments();
-  if (count === 0) {
-    await SubscriptionPlan.insertMany(DEFAULT_PLANS);
-  }
-}
+import { escapeRegex, indiaDayStart } from '../utils/validation.js';
+import { runInTransaction } from '../utils/transaction.js';
+import {
+  allPlans,
+  DAY_MS,
+  daysOf,
+  endAfterPayment,
+  findPlan,
+  planCodeOf,
+  RESERVED_CODES,
+} from '../utils/plans.js';
 
 export async function listPlans(_req, res, next) {
   try {
-    await ensureDefaultPlans();
-    const plans = await SubscriptionPlan.find({}).sort({ monthlyPrice: 1 }).lean();
-    res.json({ plans });
+    res.json({ plans: await allPlans() });
   } catch (err) {
     next(err);
   }
 }
 
+/** Creates or edits a plan. A field left out of the request keeps its saved value. */
 export async function upsertPlan(req, res, next) {
   try {
-    const code = String(req.body.code || '').trim().toUpperCase();
+    const body = req.body || {};
+    const code = String(req.params.code || body.code || '').trim().toUpperCase();
     if (!code) return res.status(400).json({ message: 'Plan code is required.' });
 
     const existing = await SubscriptionPlan.findOne({ code }).lean();
-    const data = {
-      code,
-      name: String(req.body.name || code).trim(),
-      monthlyPrice: Math.max(0, Number(req.body.monthlyPrice) || 0),
-      annualPrice: Math.max(0, Number(req.body.annualPrice) || 0),
-      trialDays: Math.max(0, Number(req.body.trialDays) || 0),
-      maxStaff: Math.max(0, Number(req.body.maxStaff) || 0),
-      maxCounters: Math.max(1, Number(req.body.maxCounters) || 1),
-      maxProducts: Math.max(0, Number(req.body.maxProducts) || 0),
-      billingInterval: req.body.billingInterval === 'annual' ? 'annual' : 'monthly',
-      features: Array.isArray(req.body.features)
-        ? req.body.features.map((f) => String(f).trim()).filter(Boolean)
-        : String(req.body.features || '')
-            .split(',')
-            .map((f) => f.trim())
-            .filter(Boolean),
-      isActive: req.body.isActive !== false,
+    if (!existing) {
+      if (!/^[A-Z0-9_-]{2,20}$/.test(code)) {
+        return res.status(400).json({ message: 'Plan code: use 2 to 20 letters, numbers, - or _.' });
+      }
+      if (RESERVED_CODES.includes(code)) {
+        return res.status(400).json({ message: `${code} is used by the app. Choose another code.` });
+      }
+    } else if (body.isNew) {
+      return res.status(409).json({ message: `${code} already exists. Use Edit Plan to change it.` });
+    }
+
+    const data = { code };
+    const numbers = {
+      monthlyPrice: 'Monthly price',
+      annualPrice: 'Yearly price',
+      maxStaff: 'Max staff',
+      maxCounters: 'Max counters',
+      maxProducts: 'Max products',
     };
+    for (const [field, label] of Object.entries(numbers)) {
+      if (body[field] === undefined) continue;
+      const value = Number(body[field]);
+      const blank = body[field] === null || String(body[field]).trim() === '';
+      if (blank || !Number.isFinite(value) || value < 0) {
+        return res.status(400).json({ message: `${label} must be 0 or more.` });
+      }
+      data[field] = field.endsWith('Price') ? Math.round(value * 100) / 100 : Math.floor(value);
+    }
+    if (body.name !== undefined || !existing) data.name = String(body.name || code).trim();
+    if (body.isActive !== undefined) data.isActive = body.isActive !== false;
+    if (body.features !== undefined) {
+      data.features = (Array.isArray(body.features) ? body.features : String(body.features || '').split(','))
+        .map((f) => String(f).trim())
+        .filter(Boolean);
+    }
 
     const plan = await SubscriptionPlan.findOneAndUpdate(
       { code },
       { $set: data },
-      { upsert: true, returnDocument: 'after' }
+      { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true, runValidators: true }
     );
 
     await logAdminAction(req, {
       action: existing ? 'PLAN_UPDATED' : 'PLAN_CREATED',
       targetType: 'plan',
       targetId: code,
-      details: `${data.name} (₹${data.monthlyPrice}/mo)`,
+      details: `${plan.name} (₹${plan.monthlyPrice}/mo, ₹${plan.annualPrice}/yr)`,
       previousValue: existing || null,
       newValue: data,
     });
@@ -120,35 +87,48 @@ export async function upsertPlan(req, res, next) {
   }
 }
 
+/** Gives a shop a plan by hand. No money is recorded; income comes only from confirmed payments. */
 export async function assignShopSubscription(req, res, next) {
   try {
     const { businessId } = req.params;
-    const { planCode, billingCycle = 'monthly', durationDays = 30, status = 'active' } = req.body;
+    const { planCode, billingCycle = 'monthly', durationDays } = req.body || {};
     const shop = await Shop.findOne({ businessId });
     if (!shop) return res.status(404).json({ message: 'Shop not found' });
 
     const prev = {
       plan: shop.plan,
       subscriptionStatus: shop.subscriptionStatus,
+      trialEndsAt: shop.trialEndsAt,
       subscriptionEndsAt: shop.subscriptionEndsAt,
     };
 
-    const normalizedPlan = String(planCode || shop.plan).toLowerCase();
-    const days = Math.max(1, Number(durationDays) || (billingCycle === 'annual' ? 365 : 30));
-    shop.plan = normalizedPlan;
-    shop.subscriptionStatus = status;
-    shop.subscriptionEndsAt = new Date(Date.now() + days * 24 * 60 * 60 * 1000);
+    const code = planCodeOf(planCode || shop.plan);
+    if (code !== 'TRIAL' && !findPlan(await allPlans(), code)) {
+      return res.status(400).json({ message: 'Choose a plan from the list.' });
+    }
+    const days = Math.min(3650, Math.max(1, Math.floor(Number(durationDays)) || daysOf(billingCycle)));
+    const endsAt = new Date(Date.now() + days * DAY_MS);
+    shop.plan = code.toLowerCase();
+    // A plan does not lift a suspension or approve a waiting shop; those have their own buttons
+    if (!['suspended', 'pending'].includes(shop.subscriptionStatus)) shop.subscriptionStatus = 'active';
+    if (code === 'TRIAL') {
+      shop.trialEndsAt = endsAt;
+      shop.subscriptionEndsAt = null;
+    } else {
+      shop.subscriptionEndsAt = endsAt;
+    }
     await shop.save();
 
     await logAdminAction(req, {
       action: 'SUBSCRIPTION_UPDATED',
       targetType: 'shop',
       targetId: businessId,
-      details: `${shop.name}: ${prev.plan} → ${shop.plan} (${status}, ${days} days)`,
+      details: `${shop.name}: ${prev.plan} → ${shop.plan} (${shop.subscriptionStatus}, ${days} days)`,
       previousValue: prev,
       newValue: {
         plan: shop.plan,
         subscriptionStatus: shop.subscriptionStatus,
+        trialEndsAt: shop.trialEndsAt,
         subscriptionEndsAt: shop.subscriptionEndsAt,
       },
     });
@@ -166,8 +146,8 @@ export async function listPayments(req, res, next) {
     if (status) filter.status = status;
     if (from || to) {
       filter.createdAt = {};
-      if (from) filter.createdAt.$gte = new Date(`${from}T00:00:00.000Z`);
-      if (to) filter.createdAt.$lte = new Date(`${to}T23:59:59.999Z`);
+      if (from) filter.createdAt.$gte = indiaDayStart(from);
+      if (to) filter.createdAt.$lt = indiaDayStart(to, 1);
     }
     const q = escapeRegex(search);
     if (q) {
@@ -197,44 +177,108 @@ export async function listPayments(req, res, next) {
   }
 }
 
+const NEXT_STATUS = {
+  pending: ['successful', 'failed'],
+  failed: ['successful'],
+  successful: ['refunded'],
+  refunded: [],
+};
+
+const refuse = (status, message) => Object.assign(new Error(message), { statusCode: status });
+
+/** Turns the paid plan on, and remembers what the shop had before in case the money is returned. */
+function startPlan(shop, payment, plans) {
+  payment.previousPlan = shop.plan;
+  payment.previousEndsAt = shop.subscriptionEndsAt;
+  shop.subscriptionEndsAt = endAfterPayment({
+    shop,
+    plans,
+    planCode: payment.planCode,
+    cycle: payment.billingCycle,
+  });
+  shop.plan = planCodeOf(payment.planCode).toLowerCase();
+  if (shop.subscriptionStatus !== 'suspended') shop.subscriptionStatus = 'active';
+  payment.planEndsAt = shop.subscriptionEndsAt;
+}
+
+/** Takes back what a refunded payment gave. */
+function endPlan(shop, payment) {
+  if (!payment.planEndsAt || planCodeOf(shop.plan) !== planCodeOf(payment.planCode)) return;
+  const end = new Date(shop.subscriptionEndsAt || 0).getTime();
+  if (end === payment.planEndsAt.getTime()) {
+    // Nothing changed since this payment, so put the shop back as it was
+    shop.plan = payment.previousPlan || 'trial';
+    shop.subscriptionEndsAt = payment.previousEndsAt || null;
+  } else {
+    shop.subscriptionEndsAt = new Date(end - daysOf(payment.billingCycle) * DAY_MS);
+  }
+}
+
 export async function updatePaymentStatus(req, res, next) {
   try {
-    const { id } = req.params;
-    const { status, notes = '' } = req.body;
-    const allowed = ['successful', 'pending', 'failed', 'refunded'];
-    if (!allowed.includes(status)) {
+    const { status, notes = '', amount, planCode, billingCycle } = req.body || {};
+    if (!NEXT_STATUS[status]) {
       return res.status(400).json({ message: 'Invalid payment status.' });
     }
-    const payment = await SubscriptionPayment.findById(id);
-    if (!payment) return res.status(404).json({ message: 'Payment not found' });
+    const plans = await allPlans();
 
-    const prevStatus = payment.status;
-    payment.status = status;
-    if (notes) payment.notes = notes;
-    if (status === 'refunded') payment.refundedAt = new Date();
-    if (status === 'successful' && !payment.paidAt) payment.paidAt = new Date();
+    const { payment, prevStatus } = await runInTransaction(async (session) => {
+      let doc = await SubscriptionPayment.findById(req.params.id).session(session);
+      if (!doc) throw refuse(404, 'Payment not found');
+      const before = doc.status;
+      // A second click on the same button must not add the days twice
+      if (before === status) return { payment: doc, prevStatus: before };
+      if (!NEXT_STATUS[before].includes(status)) {
+        throw refuse(409, `This payment is already ${before}. Refresh the page.`);
+      }
+      // The owner can change an open request while this page is showing the old one
+      const changed =
+        (amount !== undefined && Number(amount) !== doc.amount) ||
+        (planCode !== undefined && planCode !== doc.planCode) ||
+        (billingCycle !== undefined && billingCycle !== doc.billingCycle);
+      if (changed) throw refuse(409, 'The shop has changed this request. Refresh the page and check the new amount.');
 
-    // Confirming the payment is what turns the plan on. Paying early adds to the time left.
-    if (status === 'successful' && prevStatus !== 'successful') {
-      const shop = await Shop.findOne({ businessId: payment.businessId });
-      if (!shop) return res.status(404).json({ message: 'Shop for this payment not found' });
-      const days = payment.billingCycle === 'annual' ? 365 : 30;
-      const from = Math.max(Date.now(), new Date(shop.subscriptionEndsAt || 0).getTime());
-      shop.plan = payment.planCode.toLowerCase();
-      shop.subscriptionEndsAt = new Date(from + days * DAY_MS);
-      if (shop.subscriptionStatus !== 'suspended') shop.subscriptionStatus = 'active';
-      await shop.save();
-    }
-    await payment.save();
+      const shop = await Shop.findOne({ businessId: doc.businessId }).session(session);
+      if (!shop && status === 'successful') throw refuse(404, 'Shop for this payment not found');
 
-    await logAdminAction(req, {
-      action: status === 'refunded' ? 'PAYMENT_REFUNDED' : 'PAYMENT_STATUS_UPDATED',
-      targetType: 'payment',
-      targetId: payment.txnId,
-      details: `${payment.txnId} (${payment.shopName}): ${prevStatus} → ${status}`,
-      previousValue: { status: prevStatus },
-      newValue: { status },
+      // Only one of two clicks at the same moment gets past here, also on a database without transactions
+      const seen = { amount: doc.amount, planCode: doc.planCode, billingCycle: doc.billingCycle };
+      doc = await SubscriptionPayment.findOneAndUpdate(
+        { _id: doc._id, status: before, ...seen },
+        { $set: { status } },
+        { returnDocument: 'after', session }
+      );
+      if (!doc) {
+        const latest = await SubscriptionPayment.findById(req.params.id).session(session);
+        if (latest?.status === status) return { payment: latest, prevStatus: status };
+        throw refuse(409, 'This payment has just changed. Refresh the page.');
+      }
+
+      if (status === 'successful' || status === 'refunded') {
+        if (status === 'successful') {
+          startPlan(shop, doc, plans);
+          doc.paidAt = new Date();
+        } else {
+          if (shop) endPlan(shop, doc);
+          doc.refundedAt = new Date();
+        }
+        if (shop) await shop.save({ session });
+      }
+      if (notes) doc.notes = notes;
+      await doc.save({ session });
+      return { payment: doc, prevStatus: before };
     });
+
+    if (prevStatus !== status) {
+      await logAdminAction(req, {
+        action: status === 'refunded' ? 'PAYMENT_REFUNDED' : 'PAYMENT_STATUS_UPDATED',
+        targetType: 'payment',
+        targetId: payment.txnId,
+        details: `${payment.txnId} (${payment.shopName}, ₹${payment.amount}): ${prevStatus} → ${status}`,
+        previousValue: { status: prevStatus },
+        newValue: { status },
+      });
+    }
 
     res.json({ payment });
   } catch (err) {

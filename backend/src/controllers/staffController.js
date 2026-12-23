@@ -1,7 +1,9 @@
 import bcrypt from 'bcryptjs';
 import User from '../models/User.js';
 import ActivityLog from '../models/ActivityLog.js';
+import { checkStaffFits } from '../utils/planAccess.js';
 
+const SUSPENDED = 'SmartDukaan has suspended this person. Please contact support.';
 const PERMISSION_KEYS = ['canBill', 'canManageProducts', 'canViewReports', 'canManageUdhaar'];
 
 export async function listStaff(req, res, next) {
@@ -32,6 +34,9 @@ export async function createStaff(req, res, next) {
       });
     }
 
+    const counter = String(assignedCounter || 'C1').trim().toUpperCase();
+    await checkStaffFits(req.businessId, counter);
+
     const passwordHash = await bcrypt.hash(String(password), 10);
     const staffUser = await User.create({
       businessId: req.businessId,
@@ -39,7 +44,7 @@ export async function createStaff(req, res, next) {
       phone: cleanPhone,
       passwordHash,
       role: 'cashier',
-      assignedCounter: String(assignedCounter || 'C1').trim().toUpperCase(),
+      assignedCounter: counter,
       permissions: {
         canBill: permissions.canBill ?? true,
         canManageProducts: Boolean(permissions.canManageProducts),
@@ -75,6 +80,11 @@ export async function updateStaff(req, res, next) {
       return res.status(400).json({ message: 'You cannot disable your own owner account.' });
     }
 
+    if (target.suspendedByAdmin && req.body.isActive === true) {
+      return res.status(403).json({ message: SUSPENDED });
+    }
+    const before = { isActive: target.isActive, counter: target.assignedCounter };
+
     if (req.body.name !== undefined) {
       const name = String(req.body.name).trim();
       if (!name) return res.status(400).json({ message: 'Name is required' });
@@ -95,6 +105,10 @@ export async function updateStaff(req, res, next) {
       target.assignedCounter = String(req.body.assignedCounter).trim().toUpperCase() || 'C1';
     }
     if (req.body.isActive !== undefined) target.isActive = Boolean(req.body.isActive);
+    const joins = target.isActive && (!before.isActive || target.assignedCounter !== before.counter);
+    if (target.role === 'cashier' && joins) {
+      await checkStaffFits(req.businessId, target.assignedCounter, target._id);
+    }
     if (req.body.permissions) {
       for (const key of PERMISSION_KEYS) {
         if (req.body.permissions[key] !== undefined) {
@@ -139,6 +153,7 @@ export async function deleteStaff(req, res, next) {
     if (target.role === 'owner' || String(target._id) === String(req.user.userId)) {
       return res.status(400).json({ message: 'Owner account cannot be deleted.' });
     }
+    if (target.suspendedByAdmin) return res.status(403).json({ message: SUSPENDED });
     await User.deleteOne({ _id: target._id, businessId: req.businessId });
     await ActivityLog.create({
       businessId: req.businessId,

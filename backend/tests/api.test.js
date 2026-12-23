@@ -484,7 +484,7 @@ test('super admin: suspend, reset password, approve plan, settings', async () =>
   assert.equal(mine.length, 1);
   await call('PATCH', `/admin/payments/${mine[0]._id}/status`, { token: admin, body: { status: 'successful' } });
   const live = (await profile()).data.shop;
-  assert.equal(live.plan, 'starter');
+  assert.equal(live.plan, 'basic');
   assert.ok(new Date(live.subscriptionEndsAt) > Date.now() + 29 * 86400000);
 
   const user = await User.findOne({ businessId: shop.businessId });
@@ -509,6 +509,287 @@ test('super admin: suspend, reset password, approve plan, settings', async () =>
   await call('PUT', '/admin/settings', { token: admin, body: { requireShopApproval: false, allowNewRegistrations: false } });
   assert.equal((await call('POST', '/auth/register', { body: { ...body, phone: nextPhone() } })).status, 403);
   await call('PUT', '/admin/settings', { token: admin, body: { allowNewRegistrations: true } });
+});
+
+test('plan prices flow from super admin to owner, payment, plan and income', async () => {
+  const admin = await newAdmin();
+  const DAY = 86400000;
+  const asAdmin = (method, path, body) => call(method, `/admin${path}`, { token: admin, body });
+  const income = async () => (await asAdmin('GET', '/dashboard')).data.kpis;
+  const owner = (shop) => ({
+    sub: async () => (await call('GET', '/subscription', { token: shop.token })).data,
+    ask: (body) => call('POST', '/subscription/upgrade', { token: shop.token, body }),
+  });
+  const daysLeft = (sub) => Math.round((new Date(sub.endsAt) - Date.now()) / DAY);
+
+  const shop = await newShop();
+  const me = owner(shop);
+  const before = await income();
+  assert.deepEqual((await me.sub()).plans.map((p) => p.id), ['basic', 'premium', 'enterprise']);
+
+  // A new price reaches the owner, and other saved values stay
+  const saved = await asAdmin('PUT', '/plans/BASIC', { monthlyPrice: 349, annualPrice: 3490, name: 'Basic Plus' });
+  assert.equal(saved.data.plan.maxStaff, 2);
+  const basic = (await me.sub()).plans.find((p) => p.id === 'basic');
+  assert.deepEqual([basic.name, basic.priceMonthly, basic.priceAnnual], ['Basic Plus', 349, 3490]);
+
+  // Asking with an old price on screen is refused; the amount comes from the server
+  const stale = await me.ask({ planId: 'basic', billingCycle: 'monthly', amount: 299 });
+  assert.deepEqual([stale.status, stale.data.code], [409, 'PRICE_CHANGED']);
+  assert.equal((await me.sub()).pendingRequest, null);
+  assert.equal((await me.ask({ planId: 'starter' })).data.request.amount, 349);
+  const { request } = (await me.ask({ planId: 'basic', billingCycle: 'annual', amount: 3490 })).data;
+  assert.deepEqual([request.amount, request.planCode, request.billingCycle], [3490, 'BASIC', 'annual']);
+
+  // A later price change leaves the open request alone
+  await asAdmin('PUT', '/plans/BASIC', { monthlyPrice: 399, annualPrice: 3990 });
+  assert.equal((await me.sub()).pendingRequest.amount, 3490);
+
+  // The admin confirms exactly what is on their screen, once
+  const setStatus = (id, body) => asAdmin('PATCH', `/payments/${id}/status`, body);
+  assert.equal((await setStatus(request._id, { status: 'successful', amount: 349 })).status, 409);
+  assert.equal((await me.sub()).plan, 'trial');
+  const twice = await Promise.all([1, 2].map(() => setStatus(request._id, { status: 'successful', amount: 3490 })));
+  assert.deepEqual(twice.map((r) => r.status), [200, 200]);
+  let sub = await me.sub();
+  assert.deepEqual([sub.plan, sub.planName, daysLeft(sub), sub.pendingRequest], ['basic', 'Basic Plus', 365, null]);
+  let now = await income();
+  assert.equal(now.totalRevenue - before.totalRevenue, 3490);
+  assert.ok(Math.abs(now.mrr - before.mrr - 3490 / 12) <= 1);
+
+  // Moving up keeps the value of the days left, not the days: 365 x 399 / 599 + 30
+  const up = (await me.ask({ planId: 'premium', amount: 599 })).data.request;
+  await setStatus(up._id, { status: 'successful' });
+  sub = await me.sub();
+  assert.deepEqual([sub.plan, daysLeft(sub)], ['premium', 273]);
+
+  // A refund puts the earlier plan back and takes the money out of the income
+  assert.equal((await setStatus(up._id, { status: 'refunded' })).status, 200);
+  assert.equal((await setStatus(up._id, { status: 'successful' })).status, 409);
+  sub = await me.sub();
+  assert.deepEqual([sub.plan, daysLeft(sub)], ['basic', 365]);
+  assert.equal((await income()).totalRevenue - before.totalRevenue, 3490);
+  await setStatus(request._id, { status: 'refunded' });
+  assert.equal((await me.sub()).plan, 'trial');
+  now = await income();
+  assert.deepEqual([now.totalRevenue, now.mrr], [before.totalRevenue, before.mrr]);
+
+  // Plans that are off, free or not sold for that period cannot be requested
+  await asAdmin('PUT', '/plans/BASIC', { isActive: false });
+  assert.equal((await me.ask({ planId: 'basic' })).status, 400);
+  assert.ok(!(await me.sub()).plans.some((p) => p.id === 'basic'));
+  await asAdmin('PUT', '/plans/BASIC', { isActive: true, annualPrice: 0 });
+  assert.equal((await me.ask({ planId: 'basic', billingCycle: 'annual' })).status, 400);
+  assert.equal((await me.ask({ planId: 'free' })).status, 400);
+
+  // A plan the super admin adds can be bought and given by hand
+  const gold = { code: 'gold', name: 'Gold', monthlyPrice: 999, annualPrice: 9990, isNew: true };
+  assert.equal((await asAdmin('POST', '/plans', gold)).status, 200);
+  assert.equal((await asAdmin('POST', '/plans', gold)).status, 409);
+  assert.equal((await asAdmin('POST', '/plans', { ...gold, code: 'pro' })).status, 400);
+  assert.equal((await asAdmin('PUT', '/plans/GOLD', { monthlyPrice: '' })).status, 400);
+  assert.equal((await asAdmin('PUT', '/plans/GOLD', { monthlyPrice: -5 })).status, 400);
+  const other = await newShop();
+  const paid = (await owner(other).ask({ planId: 'gold', amount: 999 })).data.request;
+  await setStatus(paid._id, { status: 'successful' });
+  assert.equal((await owner(other).sub()).planName, 'Gold');
+  assert.equal((await income()).mrr - before.mrr, 999);
+
+  const assign = (body) => asAdmin('POST', `/shops/${shop.businessId}/subscription`, body);
+  assert.equal((await assign({ planCode: 'nothing' })).status, 400);
+  await assign({ planCode: 'gold', billingCycle: 'annual' });
+  assert.equal(daysLeft(await me.sub()), 365);
+  assert.equal((await income()).mrr - before.mrr, 999);
+  await assign({ planCode: 'trial', durationDays: 20 });
+  sub = await me.sub();
+  assert.deepEqual([sub.plan, daysLeft(sub)], ['trial', 20]);
+});
+
+test('an ended plan stops new bills, keeps old ones, and renewing lets everything through', async () => {
+  const shop = await newShop();
+  const admin = await newAdmin();
+  const DAY = 86400000;
+  const ago = (days) => new Date(Date.now() - days * DAY);
+  const setTrial = (trialEndsAt) => Shop.updateOne({ businessId: shop.businessId }, { trialEndsAt });
+  const settings = (body) => call('PUT', '/admin/settings', { token: admin, body });
+  const inShop = async (status) =>
+    (await call('GET', `/admin/shops?status=${status}&limit=100`, { token: admin })).data.items.some(
+      (s) => s.businessId === shop.businessId
+    );
+  await addProduct(shop.token);
+
+  // Inside the grace days everything still works
+  await setTrial(ago(3));
+  assert.equal((await sync(shop.token, [bill()])).status, 200);
+  assert.equal(await inShop('expired'), true);
+  assert.equal(await inShop('active'), false);
+
+  // Two days after the grace: a new bill is refused, one made before the stop is accepted
+  await setTrial(ago(9));
+  const fresh = bill();
+  const early = bill({ createdAt: ago(5).toISOString() });
+  const mixed = await sync(shop.token, [fresh, early]);
+  assert.deepEqual(mixed.data.syncedIds, [early.clientTxnId]);
+  assert.match(mixed.data.failed[0].message, /plan has ended/);
+  assert.equal(mixed.data.failed[0].retry, false);
+  // Money owed and returns still work
+  const returned = await sync(shop.token, [{ ...early, status: 'returned' }]);
+  assert.equal(returned.status, 200);
+  const staff = { name: 'Sita', phone: nextPhone(), password: '1234' };
+  assert.equal((await call('POST', '/staff', { token: shop.token, body: staff })).data.code, 'PLAN_ENDED');
+
+  // Setting the clock back does not help for long
+  await setTrial(ago(20));
+  assert.equal((await sync(shop.token, [bill({ createdAt: ago(15).toISOString() })])).status, 400);
+  const { planAccess } = (await call('GET', '/shop/profile', { token: shop.token })).data.shop;
+  assert.ok(new Date(planAccess.stopsAt) < new Date());
+
+  // The super admin can switch the rule off
+  await settings({ stopWhenPlanEnds: false });
+  assert.equal((await sync(shop.token, [bill()])).status, 200);
+  await settings({ stopWhenPlanEnds: true });
+  assert.equal((await settings({ planGraceDays: -1 })).status, 400);
+  assert.equal((await settings({ defaultTrialDays: 'x' })).status, 400);
+
+  // After paying, the refused bill goes up
+  const { request } = (await call('POST', '/subscription/upgrade', { token: shop.token, body: { planId: 'premium' } })).data;
+  await call('PATCH', `/admin/payments/${request._id}/status`, { token: admin, body: { status: 'successful' } });
+  assert.equal((await sync(shop.token, [fresh])).status, 200);
+  const sub = (await call('GET', '/subscription', { token: shop.token })).data;
+  assert.equal(sub.payments[0].status, 'successful');
+});
+
+test('plan limits hold for staff, counters and products', async () => {
+  const shop = await newShop();
+  const admin = await newAdmin();
+  const asAdmin = (method, path, body) => call(method, `/admin${path}`, { token: admin, body });
+  const plan = { code: 'tiny', name: 'Tiny', monthlyPrice: 10, annualPrice: 100, maxStaff: 2, maxCounters: 1, maxProducts: 2 };
+  assert.equal((await asAdmin('POST', '/plans', plan)).status, 200);
+  await asAdmin('POST', `/shops/${shop.businessId}/subscription`, { planCode: 'tiny' });
+
+  const add = (counter) =>
+    call('POST', '/staff', { token: shop.token, body: { name: 'S', phone: nextPhone(), password: '1234', assignedCounter: counter } });
+  const edit = (id, body) => call('PUT', `/staff/${id}`, { token: shop.token, body });
+  const first = (await add('C1')).data.staff;
+  assert.equal((await add('C2')).data.code, 'PLAN_LIMIT');
+  assert.equal((await add('C1')).status, 201);
+  assert.equal((await add('C1')).data.code, 'PLAN_LIMIT');
+  await edit(first._id, { isActive: false });
+  const third = (await add('C1')).data.staff;
+  assert.equal((await edit(first._id, { isActive: true })).data.code, 'PLAN_LIMIT');
+  assert.equal((await edit(third._id, { assignedCounter: 'C2' })).data.code, 'PLAN_LIMIT');
+  assert.equal((await edit(third._id, { name: 'Same place' })).status, 200);
+
+  await addProduct(shop.token);
+  await addProduct(shop.token, { clientId: 'p2' });
+  assert.equal((await addProduct(shop.token, { clientId: 'p3' })).data.code, 'PLAN_LIMIT');
+  assert.equal((await addProduct(shop.token, { clientId: 'p2', name: 'Rice' })).status, 201);
+  const bulk = (ids) =>
+    call('POST', '/products/bulk-import', {
+      token: shop.token,
+      body: { products: ids.map((clientId) => ({ clientId, name: clientId, sellingPrice: 5 })) },
+    });
+  assert.equal((await bulk(['p1', 'p2'])).status, 201);
+  assert.equal((await bulk(['p1', 'p9'])).data.code, 'PLAN_LIMIT');
+
+  // A plan smaller than the shop cannot be bought
+  await asAdmin('POST', '/plans', { ...plan, code: 'mini', name: 'Mini', maxStaff: 1 });
+  const small = await call('POST', '/subscription/upgrade', { token: shop.token, body: { planId: 'mini' } });
+  assert.deepEqual([small.status, small.data.code], [409, 'PLAN_TOO_SMALL']);
+
+  const details = (await asAdmin('GET', `/shops/${shop.businessId}`)).data;
+  assert.deepEqual(details.usage, { staff: 2, counters: 1, products: 2 });
+  assert.equal(details.access.limits.maxStaff, 2);
+
+  // Two taps make one request
+  const ask = () => call('POST', '/subscription/upgrade', { token: shop.token, body: { planId: 'tiny' } });
+  assert.deepEqual((await Promise.all([ask(), ask(), ask()])).map((r) => r.status), [202, 202, 202]);
+  const waiting = await asAdmin('GET', '/payments?status=pending&limit=100');
+  assert.equal(waiting.data.items.filter((p) => p.businessId === shop.businessId).length, 1);
+});
+
+test('what the super admin decides about a shop or a person stays decided', async () => {
+  const shop = await newShop();
+  const admin = await newAdmin();
+  const asAdmin = (method, path, body) => call(method, `/admin${path}`, { token: admin, body });
+  const setStatus = (status) => asAdmin('PATCH', `/shops/${shop.businessId}/status`, { status });
+  const assign = () => asAdmin('POST', `/shops/${shop.businessId}/subscription`, { planCode: 'premium' });
+  const status = async () => (await Shop.findOne({ businessId: shop.businessId }).lean()).subscriptionStatus;
+
+  await setStatus('suspended');
+  await assign();
+  assert.equal(await status(), 'suspended');
+
+  // The trial starts at approval, not while waiting
+  await Shop.updateOne(
+    { businessId: shop.businessId },
+    { subscriptionStatus: 'pending', plan: 'trial', trialEndsAt: new Date(Date.now() - 86400000) }
+  );
+  const before = (await asAdmin('GET', '/waiting')).data.shops;
+  await assign();
+  assert.equal(await status(), 'pending');
+  await Shop.updateOne({ businessId: shop.businessId }, { plan: 'trial' });
+  await setStatus('active');
+  assert.equal((await asAdmin('GET', '/waiting')).data.shops, before - 1);
+  const approved = await Shop.findOne({ businessId: shop.businessId }).lean();
+  assert.ok(approved.trialEndsAt > new Date(Date.now() + 5 * 86400000));
+
+  const phone = nextPhone();
+  const { staff } = (await call('POST', '/staff', { token: shop.token, body: { name: 'Bad', phone, password: '1234' } })).data;
+  await asAdmin('PATCH', `/users/${staff._id}/status`, { isActive: false });
+  const path = `/staff/${staff._id}`;
+  assert.equal((await call('PUT', path, { token: shop.token, body: { isActive: true } })).status, 403);
+  assert.equal((await call('DELETE', path, { token: shop.token })).status, 403);
+  assert.equal((await call('POST', '/auth/login', { body: { phone, password: '1234' } })).status, 403);
+  await asAdmin('PATCH', `/users/${staff._id}/status`, { isActive: true });
+  assert.equal((await call('POST', '/auth/login', { body: { phone, password: '1234' } })).status, 200);
+});
+
+test('announcements and support requests reach the right people only', async () => {
+  const [mine, other] = [await newShop(), await newShop()];
+  const admin = await newAdmin();
+  const asAdmin = (method, path, body) => call(method, `/admin${path}`, { token: admin, body });
+  const inbox = async (shop) => (await call('GET', '/support/inbox', { token: shop.token })).data;
+  const titles = async (shop) => (await inbox(shop)).announcements.map((a) => a.title).sort();
+  const send = (title, targetType, targetValue) =>
+    asAdmin('POST', '/announcements', { title, message: 'Hello', targetType, targetValue });
+
+  await call('PUT', '/shop/profile', { token: mine.token, body: { city: 'Pune', stateName: 'Maharashtra' } });
+  await asAdmin('POST', `/shops/${other.businessId}/subscription`, { planCode: 'premium' });
+  const all = await send('all', 'all');
+  assert.equal((await send('pune', 'location', 'pune')).data.announcement.sentCount, 1);
+  await send('premium', 'plan', 'premium');
+  await send('one', 'shops', mine.businessId);
+  assert.equal((await send('nobody', 'location', 'Atlantis')).status, 400);
+  assert.equal((await send('blank', 'plan', '')).status, 400);
+  assert.deepEqual(await titles(mine), ['all', 'one', 'pune']);
+  assert.deepEqual(await titles(other), ['all', 'premium']);
+  await asAdmin('DELETE', `/announcements/${all.data.announcement._id}`);
+  assert.deepEqual(await titles(other), ['premium']);
+
+  const ask = (body) => call('POST', '/support/tickets', { token: mine.token, body });
+  assert.equal((await ask({ subject: ' ', description: 'x' })).status, 400);
+  const { ticket } = (await ask({ subject: 'Printer', description: 'Not printing' })).data;
+  const list = (await asAdmin('GET', '/tickets?status=open')).data.tickets;
+  assert.ok(list.some((t) => t.ticketId === ticket.ticketId && t.shopName === 'Test Shop'));
+  const answered = await asAdmin('PATCH', `/tickets/${ticket._id}`, { reply: 'Turn it on' });
+  assert.equal(answered.data.ticket.status, 'waiting');
+  assert.equal((await inbox(mine)).tickets[0].replies[0].message, 'Turn it on');
+  assert.equal((await inbox(other)).tickets.length, 0);
+  const reply = (token) => call('POST', `/support/tickets/${ticket._id}/reply`, { token, body: { message: 'Still off' } });
+  assert.equal((await reply(other.token)).status, 404);
+  assert.equal((await reply(mine.token)).data.ticket.status, 'open');
+  for (let i = 0; i < 4; i += 1) await ask({ subject: `More ${i}`, description: 'x' });
+  assert.equal((await ask({ subject: 'Sixth', description: 'x' })).status, 429);
+
+  // The contact is public, but only once the super admin turns it on
+  const contact = async () => (await call('GET', '/support/contact')).data;
+  await asAdmin('PUT', '/settings', { supportPhone: '', supportEmail: '' });
+  assert.equal((await asAdmin('PUT', '/settings', { showSupportContact: true, supportPhone: '', supportEmail: '' })).status, 400);
+  await asAdmin('PUT', '/settings', { supportPhone: '9800000001' });
+  assert.deepEqual(await contact(), { phone: '', email: '' });
+  await asAdmin('PUT', '/settings', { showSupportContact: true });
+  assert.equal((await contact()).phone, '9800000001');
 });
 
 test('shop profile updates are validated', async () => {

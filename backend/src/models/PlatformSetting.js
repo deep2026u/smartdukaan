@@ -3,19 +3,17 @@ import mongoose from 'mongoose';
 const platformSettingSchema = new mongoose.Schema(
   {
     key: { type: String, unique: true, default: 'default' },
-    platformName: { type: String, default: 'SmartDukaan' },
-    supportEmail: { type: String, default: 'support@smartdukaan.in' },
-    supportPhone: { type: String, default: '' },
-    currency: { type: String, default: 'INR' },
-    timezone: { type: String, default: 'Asia/Kolkata' },
+    supportEmail: { type: String, trim: true, default: '' },
+    supportPhone: { type: String, trim: true, default: '' },
+    // Off until the super admin has checked that the phone and email above are right
+    showSupportContact: { type: Boolean, default: false },
     allowNewRegistrations: { type: Boolean, default: true },
     requireShopApproval: { type: Boolean, default: false },
-    defaultTrialDays: { type: Number, default: 14 },
-    paymentGatewayProvider: { type: String, default: 'none' }, // none | razorpay | stripe
-    paymentGatewayKeyId: { type: String, default: '' }, // public key id only; never expose secret
-    emailProvider: { type: String, default: 'none' },
-    whatsappProvider: { type: String, default: 'none' },
-    sessionTimeoutHours: { type: Number, default: 12 },
+    defaultTrialDays: { type: Number, default: 14, min: 0, max: 365 },
+    // Stops new bills once a trial or plan has ended and the grace days are over
+    stopWhenPlanEnds: { type: Boolean, default: true },
+    planGraceDays: { type: Number, default: 7, min: 0, max: 60 },
+    sessionTimeoutHours: { type: Number, default: 12, min: 1, max: 72 }, // super admin sign-in
   },
   { timestamps: true }
 );

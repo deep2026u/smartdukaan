@@ -27,11 +27,8 @@ const shopSchema = new mongoose.Schema(
     defaultGstPercent: { type: Number, default: 0 },
     stateName: { type: String, default: '' },
     // MVP 3 Subscription & Trial fields
-    plan: {
-      type: String,
-      enum: ['trial', 'starter', 'pro', 'free', 'basic', 'premium', 'enterprise'],
-      default: 'trial',
-    },
+    // 'trial' or the lowercase code of a SubscriptionPlan. The super admin can add plans.
+    plan: { type: String, lowercase: true, trim: true, default: 'trial' },
     subscriptionStatus: {
       type: String,
       enum: ['active', 'expired', 'suspended', 'pending', 'cancelled', 'trial'],

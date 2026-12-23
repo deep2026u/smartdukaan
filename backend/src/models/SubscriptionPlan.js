@@ -12,11 +12,10 @@ const subscriptionPlanSchema = new mongoose.Schema(
     name: { type: String, required: true, trim: true },
     monthlyPrice: { type: Number, default: 0, min: 0 },
     annualPrice: { type: Number, default: 0, min: 0 },
-    trialDays: { type: Number, default: 14, min: 0 },
+    // 0 means no limit
     maxStaff: { type: Number, default: 2, min: 0 },
-    maxCounters: { type: Number, default: 1, min: 1 },
+    maxCounters: { type: Number, default: 1, min: 0 },
     maxProducts: { type: Number, default: 500, min: 0 },
-    billingInterval: { type: String, enum: ['monthly', 'annual'], default: 'monthly' },
     features: { type: [String], default: [] },
     isActive: { type: Boolean, default: true },
   },

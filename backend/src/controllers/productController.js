@@ -1,5 +1,6 @@
 import Product from '../models/Product.js';
 import { hideCost, isOwner } from '../utils/access.js';
+import { checkProductsFit } from '../utils/planAccess.js';
 import { badRequest, escapeRegex, isObjectId, productMatch, toAmount } from '../utils/validation.js';
 
 const TEXT_FIELDS = ['name', 'nameHi', 'sku', 'barcode', 'category', 'hsnCode', 'unit', 'emoji', 'imageUrl'];
@@ -74,6 +75,9 @@ export async function createOrUpdateProduct(req, res, next) {
 
     const data = pickProduct(req.user, req.body);
     const clientId = req.body.clientId ? String(req.body.clientId) : '';
+    if (!clientId || !(await Product.exists({ businessId: req.businessId, clientId }))) {
+      await checkProductsFit(req.businessId, 1);
+    }
     if (!clientId) {
       const created = await Product.create({ ...data, businessId: req.businessId });
       return res.status(201).json({ product: hideCost(req.user, created) });
@@ -129,6 +133,8 @@ export async function bulkImportProducts(req, res, next) {
     });
     if (ops.length === 0) throw badRequest(skipped[0].message);
 
+    const known = await Product.countDocuments({ businessId: req.businessId, clientId: { $in: clientIds } });
+    await checkProductsFit(req.businessId, new Set(clientIds).size - known);
     await Product.bulkWrite(ops);
     const saved = await Product.find({ businessId: req.businessId, clientId: { $in: clientIds } });
     // Same order as the request; mobile app 1.0.0 pairs rows by position

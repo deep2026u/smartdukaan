@@ -3,8 +3,25 @@ import Announcement from '../models/Announcement.js';
 import AuditLog from '../models/AuditLog.js';
 import PlatformSetting from '../models/PlatformSetting.js';
 import Shop from '../models/Shop.js';
+import SubscriptionPayment from '../models/SubscriptionPayment.js';
 import { logAdminAction } from './adminAuthController.js';
+import { announcementReaches } from '../utils/announcements.js';
+import { getSettings } from '../utils/platformSettings.js';
 import { escapeRegex } from '../utils/validation.js';
+
+/** Work waiting for the super admin, shown as numbers in the menu. */
+export async function getWaitingCounts(_req, res, next) {
+  try {
+    const [shops, payments, tickets] = await Promise.all([
+      Shop.countDocuments({ subscriptionStatus: 'pending' }),
+      SubscriptionPayment.countDocuments({ status: 'pending' }),
+      SupportTicket.countDocuments({ status: 'open' }),
+    ]);
+    res.json({ shops, payments, tickets });
+  } catch (err) {
+    next(err);
+  }
+}
 
 export async function listTickets(req, res, next) {
   try {
@@ -42,6 +59,8 @@ export async function updateTicket(req, res, next) {
         senderName: req.admin.name,
         message: String(req.body.reply).trim(),
       });
+      // Answered: now it is the owner's turn, unless a status was chosen
+      if (!req.body.status && ['open', 'in_progress'].includes(ticket.status)) ticket.status = 'waiting';
     }
     await ticket.save();
 
@@ -69,30 +88,26 @@ export async function listAnnouncements(_req, res, next) {
 
 export async function createAnnouncement(req, res, next) {
   try {
-    const { title, message, targetType = 'all', targetValue = '', channels = ['in_app'] } = req.body;
+    const { title, message, targetType = 'all', targetValue = '' } = req.body || {};
     if (!String(title || '').trim() || !String(message || '').trim()) {
       return res.status(400).json({ message: 'Title and message are required.' });
     }
+    const target = targetType === 'all' ? '' : String(targetValue || '').trim();
+    if (targetType !== 'all' && !target) {
+      return res.status(400).json({ message: 'Choose who should get this announcement.' });
+    }
 
-    const shopFilter = {};
-    if (targetType === 'plan' && targetValue) shopFilter.plan = targetValue.toLowerCase();
-    if (targetType === 'location' && targetValue) {
-      shopFilter.$or = [
-        { stateName: { $regex: escapeRegex(targetValue), $options: 'i' } },
-        { city: { $regex: escapeRegex(targetValue), $options: 'i' } },
-      ];
+    const shops = await Shop.find({}).select('businessId plan stateName city').lean();
+    const sentCount = shops.filter((s) => announcementReaches({ targetType, targetValue: target }, s)).length;
+    if (sentCount === 0) {
+      return res.status(400).json({ message: 'No shop matches this choice, so nothing was sent.' });
     }
-    if (targetType === 'shops' && targetValue) {
-      shopFilter.businessId = { $in: targetValue.split(',').map((s) => s.trim()).filter(Boolean) };
-    }
-    const sentCount = await Shop.countDocuments(shopFilter);
 
     const announcement = await Announcement.create({
       title: String(title).trim(),
       message: String(message).trim(),
       targetType,
-      targetValue: String(targetValue || '').trim(),
-      channels: Array.isArray(channels) ? channels : ['in_app'],
+      targetValue: target,
       createdByName: req.admin.name,
       sentCount,
     });
@@ -105,6 +120,23 @@ export async function createAnnouncement(req, res, next) {
     });
 
     res.status(201).json({ announcement });
+  } catch (err) {
+    next(err);
+  }
+}
+
+/** Takes an announcement back: owners stop seeing it. */
+export async function deleteAnnouncement(req, res, next) {
+  try {
+    const announcement = await Announcement.findByIdAndDelete(req.params.id);
+    if (!announcement) return res.status(404).json({ message: 'Announcement not found' });
+    await logAdminAction(req, {
+      action: 'ANNOUNCEMENT_DELETED',
+      targetType: 'announcement',
+      targetId: String(announcement._id),
+      details: `Removed "${announcement.title}"`,
+    });
+    res.json({ deleted: true });
   } catch (err) {
     next(err);
   }
@@ -137,10 +169,7 @@ export async function listAuditLogs(req, res, next) {
 
 export async function getPlatformSettings(_req, res, next) {
   try {
-    let settings = await PlatformSetting.findOne({ key: 'default' }).lean();
-    if (!settings) {
-      settings = await PlatformSetting.create({ key: 'default' });
-    }
+    const settings = await getSettings();
     res.json({ settings });
   } catch (err) {
     next(err);
@@ -150,23 +179,24 @@ export async function getPlatformSettings(_req, res, next) {
 export async function updatePlatformSettings(req, res, next) {
   try {
     const allowedFields = [
-      'platformName',
       'supportEmail',
       'supportPhone',
-      'currency',
-      'timezone',
+      'showSupportContact',
       'allowNewRegistrations',
       'requireShopApproval',
       'defaultTrialDays',
-      'paymentGatewayProvider',
-      'paymentGatewayKeyId',
-      'emailProvider',
-      'whatsappProvider',
+      'stopWhenPlanEnds',
+      'planGraceDays',
       'sessionTimeoutHours',
     ];
     const updates = {};
     for (const f of allowedFields) {
       if (req.body[f] !== undefined) updates[f] = req.body[f];
+    }
+
+    const next = { ...(await getSettings()).toObject(), ...updates };
+    if (next.showSupportContact && !next.supportPhone && !next.supportEmail) {
+      return res.status(400).json({ message: 'Enter a support phone or email before showing it to shops.' });
     }
 
     const prev = await PlatformSetting.findOne({ key: 'default' }).lean();

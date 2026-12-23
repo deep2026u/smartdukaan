@@ -16,6 +16,8 @@ const userSchema = new mongoose.Schema(
       canManageUdhaar: { type: Boolean, default: true },
     },
     isActive: { type: Boolean, default: true },
+    // Set by the super admin; the shop owner cannot undo it
+    suspendedByAdmin: { type: Boolean, default: false },
     lastLoginAt: { type: Date, default: null },
     // Newest rate starting in or before a month applies to it, so a raise never alters the past
     salaryRates: {

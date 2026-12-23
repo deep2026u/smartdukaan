@@ -6,6 +6,9 @@ import SubscriptionPayment from '../models/SubscriptionPayment.js';
 import AuditLog from '../models/AuditLog.js';
 import { logAdminAction } from './adminAuthController.js';
 import { escapeRegex } from '../utils/validation.js';
+import { DAY_MS } from '../utils/plans.js';
+import { getSettings } from '../utils/platformSettings.js';
+import { isPlanOver, planAccess, planOverFilter, planUsage } from '../utils/planAccess.js';
 
 export async function listAllShops(req, res, next) {
   try {
@@ -22,7 +25,15 @@ export async function listAllShops(req, res, next) {
     } = req.query;
 
     const filter = {};
-    if (status) filter.subscriptionStatus = status;
+    // A plan runs out by date, so "expired" and "active" look at the dates too
+    if (status === 'expired') {
+      filter.$and = [planOverFilter(), { subscriptionStatus: { $nin: ['suspended', 'pending'] } }];
+    } else if (status === 'active') {
+      filter.subscriptionStatus = 'active';
+      filter.$nor = planOverFilter().$or;
+    } else if (status) {
+      filter.subscriptionStatus = status;
+    }
     if (plan) filter.plan = plan;
     if (state) filter.stateName = { $regex: escapeRegex(state), $options: 'i' };
     if (city) filter.city = { $regex: escapeRegex(city), $options: 'i' };
@@ -64,6 +75,7 @@ export async function listAllShops(req, res, next) {
       const o = ownerMap.get(s.businessId);
       return {
         ...s,
+        planOver: isPlanOver(s),
         ownerName: o?.name || '—',
         ownerEmail: o?.email || s.email || '—',
         ownerPhone: o?.phone || s.phone,
@@ -89,16 +101,18 @@ export async function getShopDetails(req, res, next) {
     const shop = await Shop.findOne({ businessId }).lean();
     if (!shop) return res.status(404).json({ message: 'Shop not found' });
 
-    const [users, payments, auditLogs] = await Promise.all([
+    const [users, payments, auditLogs, access, usage] = await Promise.all([
       User.find({ businessId }).select('-passwordHash').lean(),
       SubscriptionPayment.find({ businessId }).sort({ createdAt: -1 }).limit(30).lean(),
       AuditLog.find({ targetType: 'shop', targetId: businessId }).sort({ createdAt: -1 }).limit(30).lean(),
+      planAccess(shop),
+      planUsage(businessId),
     ]);
 
     const owner = users.find((u) => u.role === 'owner') || null;
     const staffCount = users.filter((u) => u.role === 'cashier').length;
 
-    res.json({ shop, owner, staffCount, users, payments, auditLogs });
+    res.json({ shop: { ...shop, planOver: isPlanOver(shop) }, access, usage, owner, staffCount, users, payments, auditLogs });
   } catch (err) {
     next(err);
   }
@@ -118,6 +132,10 @@ export async function updateShopStatus(req, res, next) {
 
     const prevStatus = shop.subscriptionStatus;
     shop.subscriptionStatus = status;
+    // The free trial starts when the shop is let in, not while it was waiting
+    if (prevStatus === 'pending' && status === 'active' && shop.plan === 'trial') {
+      shop.trialEndsAt = new Date(Date.now() + (await getSettings()).defaultTrialDays * DAY_MS);
+    }
     await shop.save();
 
     await logAdminAction(req, {
@@ -125,7 +143,9 @@ export async function updateShopStatus(req, res, next) {
         status === 'suspended'
           ? 'SHOP_SUSPENDED'
           : status === 'active'
-            ? 'SHOP_REACTIVATED'
+            ? prevStatus === 'pending'
+              ? 'SHOP_APPROVED'
+              : 'SHOP_REACTIVATED'
             : 'SHOP_STATUS_UPDATED',
       targetType: 'shop',
       targetId: businessId,
@@ -205,6 +225,7 @@ export async function updateUserStatus(req, res, next) {
     }
     const prev = user.isActive;
     user.isActive = Boolean(isActive);
+    user.suspendedByAdmin = !user.isActive;
     await user.save();
 
     await logAdminAction(req, {
@@ -317,7 +338,7 @@ export async function globalSearch(req, res, next) {
         { label: 'Shop', value: uShopMap.get(u.businessId) || '—' },
         { label: 'Status', value: u.isActive ? 'Active' : 'Suspended' },
       ],
-      link: u.role === 'owner' ? `/super-admin/users` : `/super-admin/users`,
+      link: `/super-admin/users?search=${encodeURIComponent(u.phone)}`,
     }));
 
     // Search payments: txnId, shopName, ownerName
@@ -340,7 +361,7 @@ export async function globalSearch(req, res, next) {
         { label: 'Status', value: p.status },
         { label: 'Date', value: new Date(p.createdAt).toLocaleDateString('en-IN') },
       ],
-      link: `/super-admin/payments`,
+      link: `/super-admin/payments?search=${encodeURIComponent(p.txnId)}`,
     }));
 
     res.json(results);

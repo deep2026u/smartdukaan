@@ -5,6 +5,7 @@ import UdhaarTransaction from '../models/UdhaarTransaction.js';
 import { counterFilter, counterOf, isOwner } from '../utils/access.js';
 import { recordInvoiceNumbers } from '../utils/invoiceSeq.js';
 import { runInTransaction } from '../utils/transaction.js';
+import { billGate } from '../utils/planAccess.js';
 import {
   badRequest,
   cleanPhone,
@@ -155,7 +156,7 @@ async function closeBill(invoice, { status, reason }, session) {
   return bill;
 }
 
-async function saveBill(req, b, session) {
+async function saveBill(req, b, session, checkPlan) {
   const clientTxnId = String(b.clientTxnId);
   const existing = await Invoice.findOne({ businessId: req.businessId, clientTxnId }).session(session);
   if (existing) {
@@ -168,6 +169,7 @@ async function saveBill(req, b, session) {
   }
 
   const doc = toInvoiceDoc(req, b);
+  checkPlan(doc.clientCreatedAt);
   const [invoice] = await Invoice.create([doc], { session });
 
   // Made and returned before it ever synced: nothing left the shop, nothing is owed
@@ -220,6 +222,7 @@ export async function syncBills(req, res, next) {
       throw badRequest(`Send at most ${MAX_BILLS_PER_SYNC} bills at a time`);
     }
 
+    const checkPlan = await billGate(req.businessId);
     const syncedIds = [];
     const syncedNumbers = [];
     const failed = [];
@@ -230,11 +233,11 @@ export async function syncBills(req, res, next) {
       }
       try {
         try {
-          await runInTransaction((session) => saveBill(req, b, session));
+          await runInTransaction((session) => saveBill(req, b, session, checkPlan));
         } catch (err) {
           // Two requests raced on the same bill or customer; the second look finds it saved
           if (err?.code !== 11000) throw err;
-          await runInTransaction((session) => saveBill(req, b, session));
+          await runInTransaction((session) => saveBill(req, b, session, checkPlan));
         }
         syncedIds.push(b.clientTxnId);
         syncedNumbers.push(b.invoiceNumber);

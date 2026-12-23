@@ -1,10 +1,10 @@
 import Shop from '../models/Shop.js';
-import { loadShopWithSeqs } from '../utils/invoiceSeq.js';
+import { loadShopForClient, shopForClient } from '../utils/planAccess.js';
 import { cleanPhone } from '../utils/validation.js';
 
 export async function getShopProfile(req, res, next) {
   try {
-    const shop = await loadShopWithSeqs(req.businessId);
+    const shop = await loadShopForClient(req.businessId);
     if (!shop) return res.status(404).json({ message: 'Shop not found' });
     res.json({ shop });
   } catch (err) {
@@ -30,6 +30,7 @@ export async function updateShopProfile(req, res, next) {
       'gstMode',
       'defaultGstPercent',
       'stateName',
+      'city',
     ];
     const updates = {};
     for (const key of allowed) {
@@ -72,7 +73,7 @@ export async function updateShopProfile(req, res, next) {
       { $set: updates },
       { returnDocument: 'after', runValidators: true }
     );
-    res.json({ shop });
+    res.json({ shop: await shopForClient(shop) });
   } catch (err) {
     next(err);
   }

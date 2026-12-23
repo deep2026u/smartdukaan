@@ -2,6 +2,7 @@ import bcrypt from 'bcryptjs';
 import User from '../models/User.js';
 import AuditLog from '../models/AuditLog.js';
 import { signAdminToken } from '../middleware/auth.js';
+import { getSettings } from '../utils/platformSettings.js';
 
 export function getClientIp(req) {
   return req.ip || req.socket?.remoteAddress || '';
@@ -51,7 +52,7 @@ export async function adminLogin(req, res, next) {
     admin.lastLoginAt = new Date();
     await admin.save();
 
-    const token = signAdminToken(admin);
+    const token = signAdminToken(admin, (await getSettings()).sessionTimeoutHours);
 
     await AuditLog.create({
       adminId: admin._id,

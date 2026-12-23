@@ -48,6 +48,13 @@ export function productMatch(businessId, productId) {
   return { businessId, $or: or };
 }
 
+/** Midnight in India at the start of a YYYY-MM-DD day, or `plusDays` after it. */
+export function indiaDayStart(day, plusDays = 0) {
+  const start = new Date(`${day}T00:00:00+05:30`);
+  if (Number.isNaN(start.getTime())) throw badRequest('Choose a valid date');
+  return new Date(start.getTime() + plusDays * 24 * 60 * 60 * 1000);
+}
+
 /** Calendar day (YYYY-MM-DD) in India; the server itself usually runs in UTC. */
 export function indiaDay(date = new Date()) {
   return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(date);

@@ -33,6 +33,7 @@ async function run() {
     admin.passwordHash = passwordHash;
     admin.role = 'super_admin';
     admin.isActive = true;
+    admin.tokenVersion = (admin.tokenVersion || 0) + 1; // ends sign-ins made with the old password
     await admin.save();
     console.log(`Updated Super Admin account: ${email}`);
   } else {
