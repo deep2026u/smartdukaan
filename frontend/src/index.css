@@ -51,6 +51,8 @@
   #printable-invoice,
   #printable-invoice * {
     visibility: visible !important;
+    /* Thermal printers have only black: grey text would come out faint */
+    color: #000000 !important;
   }
   #printable-invoice {
     position: absolute;

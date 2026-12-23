@@ -22,7 +22,7 @@ If the platform requires approval, you can sign in once your shop is approved.
    - **UPI QR**: show the QR, then confirm once the money has actually arrived. The app cannot check your bank for you.
    - **Card** or **Cash + UPI** (part cash, part UPI): web app only.
    - **Udhaar**: adds the amount to the customer's khata. The name and a 10-digit mobile number are required. If the customer pays a part now, enter it under **Paying now**; only the rest goes on Udhaar.
-3. Print the bill, or send it on WhatsApp.
+3. Print the bill, or send it on WhatsApp. **Settings → Printer** (web app) shows which printer to buy, how to connect it, and prints a test bill. **Settings → Shop & UPI** shows how to set the payment QR.
 
 Totals are rounded to whole rupees. You can turn this off in the web app's settings.
 

@@ -33,8 +33,11 @@ import { localDay } from '../utils/formatters';
 import { gstOptions } from '../utils/gst';
 import SupportContact from '../components/common/SupportContact';
 import PlanPanel from '../components/common/PlanPanel';
+import { PrinterGuide, UpiGuide } from '../components/settings/SetupGuides';
 import { tr } from '../utils/i18n';
 
+
+const UPI_ID = /^[\w.-]+@[a-z][a-z0-9.-]*$/i;
 
 const TABS = [
   { id: 'shop', label: 'Shop & UPI', icon: Store },
@@ -133,9 +136,15 @@ export default function SettingsPage() {
 
   async function handleSaveSettings(e) {
     if (e) e.preventDefault();
+    const upiId = form.upiId.trim();
+    if (upiId && upiId !== shop?.upiId && !UPI_ID.test(upiId)) {
+      dispatch(showToast({ message: tr('Check the UPI ID. It looks like name@bank.'), type: 'error' }));
+      return;
+    }
     const updated = {
       ...(shop || DEFAULT_SHOP),
       ...form,
+      upiId,
       gstin: form.gstin.toUpperCase(),
       counterPrefix: form.counterPrefix.toUpperCase() || 'C1',
     };
@@ -439,6 +448,9 @@ export default function SettingsPage() {
                 <input
                   type="text"
                   value={form.upiId}
+                  placeholder="name@bank"
+                  autoCapitalize="none"
+                  autoCorrect="off"
                   onChange={(e) => setForm({ ...form, upiId: e.target.value })}
                   className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm dark:border-slate-700 dark:bg-slate-800"
                 />
@@ -474,6 +486,9 @@ export default function SettingsPage() {
                 {tr('Enter your UPI ID and save to see your payment QR.')}
               </p>
             )}
+          </div>
+          <div className="lg:col-span-3">
+            <UpiGuide />
           </div>
         </div>
       )}
@@ -591,6 +606,9 @@ export default function SettingsPage() {
               </div>
               <p className="mt-3 text-center text-xs text-slate-500">{form.receiptFooter}</p>
             </div>
+          </div>
+          <div className="lg:col-span-3">
+            <PrinterGuide shop={{ ...shop, ...form }} />
           </div>
         </div>
       )}
