@@ -33,6 +33,7 @@ import { localDay } from '../utils/formatters';
 import { gstOptions } from '../utils/gst';
 import SupportContact from '../components/common/SupportContact';
 import PlanPanel from '../components/common/PlanPanel';
+import ChangePassword from '../components/common/ChangePassword';
 import RecoveryEmail from '../components/common/RecoveryEmail';
 import RazorpayCard from '../components/settings/RazorpayCard';
 import { PrinterGuide, UpiGuide } from '../components/settings/SetupGuides';
@@ -850,6 +851,7 @@ export default function SettingsPage() {
             </div>
           </div>
 
+          {isCloudConnected && <ChangePassword />}
           {isCloudConnected && <RecoveryEmail />}
 
           <PlanPanel isCloudConnected={isCloudConnected}>

@@ -23,7 +23,7 @@ api.interceptors.response.use(
     const { status, data } = err.response || {};
     const sentToken = String(err.config?.headers?.Authorization || '').slice(7);
     const ended = status === 401 || (status === 403 && String(data?.code || '').startsWith('SHOP_'));
-    if (ended && sentToken && sentToken === localStorage.getItem('sd_token')) {
+    if (ended && !changingPassword && sentToken && sentToken === localStorage.getItem('sd_token')) {
       window.dispatchEvent(
         new CustomEvent('sd:session-ended', {
           detail: data?.message || 'Your session has expired. Please sign in again.',
@@ -33,6 +33,21 @@ api.interceptors.response.use(
     return Promise.reject(err);
   }
 );
+
+/**
+ * Changes the owner's password and keeps this device signed in with the new token. Until that
+ * arrives, a background request refused with the old one must not sign the owner out.
+ */
+let changingPassword = false;
+export async function changePassword(payload) {
+  changingPassword = true;
+  try {
+    const { data } = await api.post('/auth/change-password', payload);
+    localStorage.setItem('sd_token', data.token);
+  } finally {
+    changingPassword = false;
+  }
+}
 
 export const authApi = {
   register: (payload) => api.post('/auth/register', payload),

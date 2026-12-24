@@ -70,6 +70,7 @@ All paths start with `/api`. Send `Authorization: Bearer <token>`. Errors look l
 | --- | --- |
 | `POST /auth/register`, `/auth/login`, `/auth/forgot-password`, `/auth/reset-password` | Public, rate limited |
 | `GET /auth/me` | Signed in |
+| `POST /auth/change-password` | Owner; needs the current password. Ends all other sign-ins and returns a new token |
 | `GET`, `POST /auth/recovery-email` · `POST /auth/recovery-email/confirm` | Owner; changing it needs the password and a code sent to the new email |
 | `GET /shop/profile` · `PUT /shop/profile` | Signed in · owner |
 | `POST /shop/device` | Signed in; gives the device its number for bill numbers |

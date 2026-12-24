@@ -831,4 +831,11 @@ export const HI = {
   "The password is not correct": "पासवर्ड सही नहीं है",
   "Too many wrong attempts. Please wait 15 minutes.": "बहुत बार गलत डाला गया। 15 मिनट रुकें।",
   "Not there? Look in the spam folder too.": "नहीं मिला? स्पैम फ़ोल्डर भी देखें।",
+  "Change password": "पासवर्ड बदलें",
+  "Current password": "अभी का पासवर्ड",
+  "New password again": "नया पासवर्ड फिर से",
+  "The two new passwords are not the same": "दोनों नए पासवर्ड एक जैसे नहीं हैं",
+  "Password changed. Your other devices are signed out.": "पासवर्ड बदल गया। आपके बाकी डिवाइस साइन आउट हो गए।",
+  "Choose a password different from the current one": "अभी वाले से अलग पासवर्ड चुनें",
+  "Your password was changed. Please sign in again.": "आपका पासवर्ड बदला गया है। फिर से साइन इन करें।",
 };

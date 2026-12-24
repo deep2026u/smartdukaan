@@ -125,6 +125,12 @@ Owners can write down money spent, or cash put into the drawer, under **Cash & E
 - Dashboard totals cover the bills on that device: about the last three months on a new device.
 - **Cash in drawer** adds up everything so far. It does not reset each day.
 
+## Changing your password
+
+The owner opens **Settings → Plan** in the web app, or **Shop Settings & Plan → Shop** in the mobile app (version 1.11.0 or newer), and fills in **Change password**. The device you use stays signed in; all your other devices are signed out. Bills not yet uploaded stay on those devices and go up after you sign in there again.
+
+Do this when someone else knows your password, when support gave you a temporary one, or when a phone is lost or sold.
+
 ## Forgotten password
 
 - **Cashier**: the owner sets a new one under **Staff**.

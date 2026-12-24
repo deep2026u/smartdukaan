@@ -15,6 +15,7 @@ import { mobileApi } from '../services/api';
 import { MenuButton } from '../components/AppMenu';
 import Text from '../components/Text';
 import { Button, Chips, Field } from '../components/ui';
+import ChangePassword from '../components/ChangePassword';
 import RecoveryEmail from '../components/RecoveryEmail';
 import { Alert, openLink } from '../utils/dialogs';
 import { formatPlanDate, planState } from '../utils/plan';
@@ -203,6 +204,7 @@ export default function SettingsScreen() {
                 />
                 {saveButton}
               </View>
+              <ChangePassword />
               <RecoveryEmail />
               <View style={styles.card}>
                 <Text style={styles.switchTitle}>More settings on the website</Text>

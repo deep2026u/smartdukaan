@@ -32,12 +32,27 @@ api.interceptors.response.use(
     const { status, data } = err.response || {};
     const sentToken = String(err.config?.headers?.Authorization || '').slice(7);
     const ended = status === 401 || (status === 403 && String(data?.code || '').startsWith('SHOP_'));
-    if (ended && sentToken && sentToken === (await AsyncStorage.getItem(TOKEN_KEY))) {
+    if (ended && !changingPassword && sentToken && sentToken === (await AsyncStorage.getItem(TOKEN_KEY))) {
       await onSessionEnded(data?.message || 'Your session has expired. Please sign in again.');
     }
     return Promise.reject(err);
   }
 );
+
+/**
+ * Changes the owner's password and keeps this device signed in with the new token. Until that
+ * arrives, a background request refused with the old one must not sign the owner out.
+ */
+let changingPassword = false;
+export async function changePassword(payload) {
+  changingPassword = true;
+  try {
+    const { data } = await api.post('/auth/change-password', payload);
+    await AsyncStorage.setItem(TOKEN_KEY, data.token);
+  } finally {
+    changingPassword = false;
+  }
+}
 
 export const mobileApi = {
   me: () => api.get('/auth/me'),

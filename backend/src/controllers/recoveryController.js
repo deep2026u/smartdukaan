@@ -3,6 +3,7 @@ import bcrypt from 'bcryptjs';
 import ActivityLog from '../models/ActivityLog.js';
 import User from '../models/User.js';
 import { allowDevOtp } from '../config/env.js';
+import { signToken } from '../middleware/auth.js';
 import { createAttemptLimiter } from '../utils/attemptLimiter.js';
 import { emailReady, hideEmail, sendCode, smsReady } from '../utils/sendCode.js';
 import { badRequest, cleanPhone, HttpError } from '../utils/validation.js';
@@ -147,6 +148,42 @@ const log = (user, action, details) =>
     details,
   });
 
+/** Returns the signed-in user if the password is theirs. Someone may have found the device open. */
+async function checkPassword(userId, password) {
+  if (wrongPasswords.isBlocked(userId)) {
+    throw new HttpError(429, 'Too many wrong attempts. Please wait 15 minutes.');
+  }
+  const user = await User.findById(userId);
+  if (!(await bcrypt.compare(String(password || ''), user.passwordHash))) {
+    wrongPasswords.hit(userId);
+    throw badRequest('The password is not correct');
+  }
+  wrongPasswords.reset(userId);
+  return user;
+}
+
+/** Signs out every other device; the one that asked goes on with the new token. */
+export async function changePassword(req, res, next) {
+  try {
+    const { currentPassword, newPassword } = req.body || {};
+    if (typeof newPassword !== 'string' || newPassword.length < 6) {
+      throw badRequest('Password must be at least 6 characters');
+    }
+    const user = await checkPassword(req.user.userId, currentPassword);
+    if (newPassword === currentPassword) throw badRequest('Choose a password different from the current one');
+
+    user.passwordHash = await bcrypt.hash(newPassword, 10);
+    user.tokenVersion = (user.tokenVersion || 0) + 1;
+    user.resetOtp = null; // a code asked for earlier must not undo this
+    user.resetOtpExpiresAt = null;
+    await user.save();
+    await log(user, 'PASSWORD_CHANGED', 'Password changed in Settings');
+    res.json({ token: signToken(user) });
+  } catch (err) {
+    next(err);
+  }
+}
+
 /** Whether this owner could reset a password alone, for the settings page and the reminder. */
 export async function getRecovery(req, res, next) {
   try {
@@ -168,15 +205,7 @@ export async function askRecoveryEmail(req, res, next) {
     if (!emailReady()) throw new HttpError(503, 'Email is not set up yet. Please try again later.');
 
     const { userId } = req.user;
-    if (wrongPasswords.isBlocked(userId)) {
-      throw new HttpError(429, 'Too many wrong attempts. Please wait 15 minutes.');
-    }
-    const user = await User.findById(userId);
-    if (!(await bcrypt.compare(String(req.body?.password || ''), user.passwordHash))) {
-      wrongPasswords.hit(userId);
-      throw badRequest('The password is not correct');
-    }
-    wrongPasswords.reset(userId);
+    await checkPassword(userId, req.body?.password);
 
     const code = newCode();
     const sentAt = await claimSend(userId, {

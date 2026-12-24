@@ -103,6 +103,30 @@ test('owner saves a recovery email, then resets the password with an emailed cod
   assert.ok(!/recoveryEmail|emailCheck|codesSentAt|resetOtp/.test(JSON.stringify([login.data, me.data])));
 });
 
+test('owner changes the password: other devices are signed out, this one goes on', async () => {
+  const { phone, token } = await newUser('owner', { recoveryEmail: 'chg@mail.test' });
+  await forgot(phone);
+  const change = (currentPassword, newPassword, t = token) =>
+    call('POST', '/change-password', { currentPassword, newPassword }, t);
+  assert.equal((await change('secret1', 'short')).status, 400);
+  assert.equal((await change('wrong', 'changed1')).status, 400);
+  assert.equal((await change('secret1', 'secret1')).status, 400);
+  assert.equal((await call('GET', '/me', null, token)).status, 200, 'nothing changed yet');
+
+  const done = await change('secret1', 'changed1');
+  assert.equal(done.status, 200);
+  assert.equal((await call('GET', '/me', null, done.data.token)).status, 200);
+  assert.equal((await call('GET', '/me', null, token)).status, 401);
+  assert.equal((await reset(phone, codeIn(fake.mails[0].text))).status, 400, 'an older reset code is dead');
+  assert.equal((await call('POST', '/login', { phone, password: 'secret1' })).status, 401);
+  assert.equal((await call('POST', '/login', { phone, password: 'changed1' })).status, 200);
+
+  for (let i = 0; i < 5; i += 1) await change('wrong', 'changed2', done.data.token);
+  assert.equal((await change('changed1', 'changed2', done.data.token)).status, 429);
+  const cashier = await newUser('cashier');
+  assert.equal((await change('secret1', 'changed1', cashier.token)).status, 403);
+});
+
 test('SMS: works without a recovery email; one working way is enough', async () => {
   setUp({ ...fake.smsEnv, ...fake.emailEnv });
   const { phone } = await newUser('owner', { recoveryEmail: 'two@mail.test' });
