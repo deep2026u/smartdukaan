@@ -9,7 +9,7 @@ import {
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { AlertTriangle, Check, Crown, ExternalLink, ReceiptText, Save, Store } from 'lucide-react-native';
+import { AlertTriangle, Check, Crown, ExternalLink, KeyRound, ReceiptText, Save, Store } from 'lucide-react-native';
 import { useAppStore } from '../store/useAppStore';
 import { mobileApi } from '../services/api';
 import { MenuButton } from '../components/AppMenu';
@@ -29,6 +29,7 @@ const UPI_ID = /^[\w.-]+@[a-z][a-z0-9.-]*$/i;
 const TABS = [
   { id: 'shop', label: 'Shop', icon: Store },
   { id: 'billing', label: 'GST & Bill', icon: ReceiptText },
+  { id: 'password', label: 'Password', icon: KeyRound },
   { id: 'plan', label: 'My Plan', icon: Crown },
 ];
 
@@ -76,13 +77,21 @@ function checkEdits(edits) {
   return { changes };
 }
 
-export default function SettingsScreen() {
+export default function SettingsScreen({ route, navigation }) {
   const shop = useAppStore((s) => s.shop);
   const updateShopProfile = useAppStore((s) => s.updateShopProfile);
   const [tab, setTab] = useState('shop');
   // Only what the owner changed is kept here, so a background refresh never wipes typed text
   const [edits, setEdits] = useState({});
   const [saving, setSaving] = useState(false);
+
+  // The home reminder opens the password section directly
+  const askedTab = route.params?.tab;
+  useEffect(() => {
+    if (!askedTab) return;
+    setTab(askedTab);
+    navigation.setParams({ tab: undefined });
+  }, [askedTab, navigation]);
 
   const form = { ...savedForm(shop), ...edits };
   const set = (key) => (value) => setEdits((now) => ({ ...now, [key]: value }));
@@ -204,8 +213,6 @@ export default function SettingsScreen() {
                 />
                 {saveButton}
               </View>
-              <ChangePassword />
-              <RecoveryEmail />
               <View style={styles.card}>
                 <Text style={styles.switchTitle}>More settings on the website</Text>
                 <Text style={styles.note}>
@@ -262,6 +269,13 @@ export default function SettingsScreen() {
               {toggle('showMrpSavings', 'Show how much the customer saved on MRP')}
               {saveButton}
             </View>
+          )}
+
+          {tab === 'password' && (
+            <>
+              <ChangePassword />
+              <RecoveryEmail />
+            </>
           )}
 
           {tab === 'plan' && <PlanTab shop={shop} />}
@@ -432,7 +446,7 @@ const styles = StyleSheet.create({
   note: { fontSize: 12, color: '#64748b', marginTop: 1 },
   tabRow: {
     flexDirection: 'row',
-    gap: 8,
+    gap: 6,
     paddingHorizontal: 12,
     paddingBottom: 12,
     backgroundColor: '#fff',
@@ -441,12 +455,11 @@ const styles = StyleSheet.create({
   },
   tab: {
     flex: 1,
-    flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 6,
-    paddingVertical: 11,
-    paddingHorizontal: 4,
+    gap: 4,
+    paddingVertical: 8,
+    paddingHorizontal: 2,
     borderRadius: 12,
     backgroundColor: '#f1f5f9',
   },

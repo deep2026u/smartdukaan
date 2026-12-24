@@ -24,7 +24,7 @@ export function RecoveryReminder({ isOwner }) {
   if (!info?.emailReady || info.email || info.smsReady) return null;
   return (
     <Link
-      to="/settings?tab=account"
+      to="/settings?tab=password"
       className="flex items-center gap-2 rounded-2xl border border-amber-200 bg-amber-50 p-3 text-sm font-semibold text-amber-900 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-200"
     >
       <KeyRound className="h-4 w-4 shrink-0" />

@@ -14,6 +14,7 @@ import {
   Languages,
   Printer,
   Percent,
+  KeyRound,
   ShieldCheck,
   Database,
   CheckCircle2,
@@ -47,6 +48,7 @@ const TABS = [
   { id: 'invoice', label: 'Printer', icon: Printer },
   { id: 'gst', label: 'GST', icon: Percent },
   { id: 'cashier_access', label: 'Cashiers', icon: Users },
+  { id: 'password', label: 'Password', icon: KeyRound },
   { id: 'account', label: 'Plan', icon: ShieldCheck },
   { id: 'backup', label: 'Backup', icon: Database },
 ];
@@ -815,7 +817,21 @@ export default function SettingsPage() {
         </div>
       )}
 
-      {/* TAB 4: Account & Plan */}
+      {/* Password */}
+      {activeTab === 'password' && (
+        <div className="grid grid-cols-1 md:grid-cols-2 items-start gap-5">
+          {isCloudConnected ? (
+            <>
+              <ChangePassword />
+              <RecoveryEmail />
+            </>
+          ) : (
+            <p className="text-xs text-slate-500">{tr('This needs the internet.')}</p>
+          )}
+        </div>
+      )}
+
+      {/* Account & Plan */}
       {activeTab === 'account' && (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
           <div className="rounded-3xl border border-slate-200 bg-white p-5 shadow-sm space-y-3 dark:border-slate-800 dark:bg-slate-900">
@@ -850,9 +866,6 @@ export default function SettingsPage() {
               </div>
             </div>
           </div>
-
-          {isCloudConnected && <ChangePassword />}
-          {isCloudConnected && <RecoveryEmail />}
 
           <PlanPanel isCloudConnected={isCloudConnected}>
             <p className="text-sm font-bold text-slate-900 dark:text-white">

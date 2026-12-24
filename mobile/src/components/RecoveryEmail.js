@@ -24,7 +24,7 @@ export function RecoveryReminder({ isOwner }) {
   const [info] = useRecovery(isOwner);
   if (!info?.emailReady || info.email || info.smsReady) return null;
   return (
-    <TouchableOpacity style={styles.reminder} onPress={() => navigation.navigate('Settings')}>
+    <TouchableOpacity style={styles.reminder} onPress={() => navigation.navigate('Settings', { tab: 'password' })}>
       <KeyRound color="#92400e" size={18} />
       <Text style={styles.reminderText}>
         Add a recovery email, so you can get back in if you forget your password.

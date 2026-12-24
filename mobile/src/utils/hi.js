@@ -675,6 +675,7 @@ export const HI = {
   "Free trial": "मुफ़्त ट्रायल",
   "This plan is not available. Please choose another.": "यह प्लान अभी नहीं है। कोई और चुनें।",
   "GST & Bill": "GST और बिल",
+  "Password": "पासवर्ड",
   "My Plan": "मेरा प्लान",
   "Check the Details": "जानकारी जाँचें",
   "Shop name is required": "दुकान का नाम ज़रूरी है",

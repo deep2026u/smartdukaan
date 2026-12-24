@@ -127,7 +127,7 @@ Owners can write down money spent, or cash put into the drawer, under **Cash & E
 
 ## Changing your password
 
-The owner opens **Settings → Plan** in the web app, or **Shop Settings & Plan → Shop** in the mobile app (version 1.11.0 or newer), and fills in **Change password**. The device you use stays signed in; all your other devices are signed out. Bills not yet uploaded stay on those devices and go up after you sign in there again.
+The owner opens **Settings → Password** in the web app, or **Shop Settings & Plan → Password** in the mobile app (version 1.11.0 or newer), and fills in **Change password**. The device you use stays signed in; all your other devices are signed out. Bills not yet uploaded stay on those devices and go up after you sign in there again.
 
 Do this when someone else knows your password, when support gave you a temporary one, or when a phone is lost or sold.
 
@@ -135,7 +135,7 @@ Do this when someone else knows your password, when support gave you a temporary
 
 - **Cashier**: the owner sets a new one under **Staff**.
 - **Owner**: on the sign-in page tap **Forgot password?**, enter your mobile number, and type the 6-digit code you receive with a new password. The code works for 10 minutes. All your devices are then signed out.
-   - The code goes to your **recovery email**. Save it once: **Settings → Plan** in the web app, or **Shop Settings & Plan → Shop** in the mobile app (version 1.10.0 or newer). If SmartDukaan has SMS turned on, it also comes to your mobile.
+   - The code goes to your **recovery email**. Save it once: **Settings → Password** in the web app, or **Shop Settings & Plan → Password** in the mobile app (version 1.11.0 or newer; in 1.10.0 it is under **Shop**). If SmartDukaan has SMS turned on, it also comes to your mobile.
    - No recovery email, or no code? Contact SmartDukaan support for a temporary password.
 
 ## Upgrading the plan
