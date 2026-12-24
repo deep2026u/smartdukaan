@@ -40,9 +40,32 @@ export default function LoginScreen() {
   const [showPassword, setShowPassword] = useState(false);
 
   const [resetSent, setResetSent] = useState(false);
+  const [sentTo, setSentTo] = useState('');
   const [otp, setOtp] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [loading, setLoading] = useState(false);
+
+  async function sendCode() {
+    const { data } = await mobileApi.forgotPassword({ phone });
+    const to = (data.sentTo || []).join(', ');
+    setResetSent(true);
+    setSentTo(to);
+    Alert.alert('OTP Sent', data.devOtp ? `Your OTP is ${data.devOtp}` : to ? `Code sent to ${to}` : 'Enter the 6-digit OTP.');
+  }
+
+  function showProblem(err) {
+    const message = err.response?.data?.message;
+    if (message) Alert.alert('Please Check', message);
+    else if (err.isAxiosError) Alert.alert('No Internet', 'Connect to the internet and try again.');
+    else Alert.alert('Something Went Wrong', err.message);
+  }
+
+  async function sendAgain() {
+    if (loading) return;
+    setLoading(true);
+    await sendCode().catch(showProblem);
+    setLoading(false);
+  }
 
   async function handleSubmit() {
     if (loading) return;
@@ -54,9 +77,7 @@ export default function LoginScreen() {
             Alert.alert('Mobile Number Needed', 'Enter your 10-digit mobile number.');
             return;
           }
-          const { data } = await mobileApi.forgotPassword({ phone });
-          setResetSent(true);
-          Alert.alert('OTP Sent', data?.devOtp ? `Your OTP is ${data.devOtp}` : 'Enter the 6-digit OTP.');
+          await sendCode();
         } else {
           await mobileApi.resetPassword({ phone, otp, newPassword });
           setResetSent(false);
@@ -95,10 +116,7 @@ export default function LoginScreen() {
       }
       await login({ phone, password, confirmDiscard });
     } catch (err) {
-      const message = err.response?.data?.message;
-      if (message) Alert.alert('Please Check', message);
-      else if (err.isAxiosError) Alert.alert('No Internet', 'Connect to the internet and try again.');
-      else Alert.alert('Something Went Wrong', err.message);
+      showProblem(err);
     } finally {
       setLoading(false);
     }
@@ -172,6 +190,7 @@ export default function LoginScreen() {
               onChangeText={setPhone}
               keyboardType="phone-pad"
               maxLength={10}
+              editable={!(mode === 'forgot' && resetSent)}
               placeholder="10-digit mobile"
               style={styles.input}
             />
@@ -179,11 +198,15 @@ export default function LoginScreen() {
             {mode === 'forgot' ? (
               resetSent && (
                 <>
+                  {sentTo ? (
+                    <Text style={styles.sentText}>{`Code sent to ${sentTo}. Look in the spam folder too.`}</Text>
+                  ) : null}
                   <Text style={styles.label}>6-Digit OTP *</Text>
                   <TextInput
                     value={otp}
                     onChangeText={setOtp}
-                    keyboardType="numeric"
+                    keyboardType="number-pad"
+                    autoComplete="one-time-code"
                     maxLength={6}
                     placeholder="123456"
                     style={styles.input}
@@ -247,10 +270,17 @@ export default function LoginScreen() {
               <ArrowRight color="#ffffff" size={18} />
             </TouchableOpacity>
 
+            {mode === 'forgot' && resetSent && (
+              <TouchableOpacity onPress={sendAgain} disabled={loading} style={{ marginTop: 14, alignItems: 'center' }}>
+                <Text style={styles.forgotText}>Send a new code</Text>
+              </TouchableOpacity>
+            )}
+
             {mode === 'forgot' && (
               <TouchableOpacity
                 onPress={() => {
                   setResetSent(false);
+                  setOtp('');
                   setMode('login');
                 }}
                 style={{ marginTop: 14, alignItems: 'center' }}
@@ -299,6 +329,7 @@ const styles = StyleSheet.create({
   tabText: { fontSize: 13, fontWeight: '700', color: '#64748b' },
   tabTextActive: { color: '#0f172a' },
   rowBetween: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  sentText: { fontSize: 12, fontWeight: '600', color: '#047857', marginBottom: 12 },
   forgotText: { fontSize: 12, fontWeight: '700', color: '#0d9488' },
   label: { fontSize: 12, fontWeight: '600', color: '#475569', marginBottom: 6 },
   input: {

@@ -21,6 +21,7 @@ Roles are `owner`, `cashier` (with permission flags) and `super_admin` (separate
 | Mobile storage | `mobile/src/services/sqlite.js` (`sqlite.web.js` is its browser twin; keep both interfaces the same) |
 | Bill upload, returns | `backend/src/controllers/billController.js` |
 | Razorpay (a shop's UPI payments) | `backend/src/utils/razorpay.js`, `backend/src/utils/qrPayments.js`, `services/razorpayQr.js` in `frontend/src` and `mobile/src` (twins; change them together) |
+| Password reset codes | `backend/src/controllers/recoveryController.js`, `backend/src/utils/sendCode.js` |
 | Sign-in checks | `backend/src/middleware/auth.js` |
 | Production configuration rules | `backend/src/config/env.js` |
 
@@ -36,6 +37,8 @@ The web and mobile sync code follow the same rules. Change them together.
 | backend | `CORS_ORIGIN` | Comma-separated web addresses allowed to call the API |
 | backend | `PORT` | Local port, default 5000 |
 | backend | `ALLOW_DEV_OTP` | `true` returns the reset OTP in the reply. Ignored in production |
+| backend | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM` | Emails password reset codes. Off while `SMTP_HOST` is empty. Port 465 uses TLS at once, any other port must offer STARTTLS in production |
+| backend | `MSG91_AUTH_KEY`, `MSG91_TEMPLATE_ID`, `MSG91_SENDER_ID` | Sends the same codes by SMS. Off while the key or template is empty. The template holds the code as `##OTP##` |
 | backend | `SUPER_ADMIN_*` | Used only by `npm run seed:admin` |
 | frontend | `VITE_API_URL` | API address, including `/api`. Read at build time |
 | frontend | `VITE_SUPPORT_WHATSAPP` | Support number with country code. Empty hides the button |
@@ -67,6 +70,7 @@ All paths start with `/api`. Send `Authorization: Bearer <token>`. Errors look l
 | --- | --- |
 | `POST /auth/register`, `/auth/login`, `/auth/forgot-password`, `/auth/reset-password` | Public, rate limited |
 | `GET /auth/me` | Signed in |
+| `GET`, `POST /auth/recovery-email` · `POST /auth/recovery-email/confirm` | Owner; changing it needs the password and a code sent to the new email |
 | `GET /shop/profile` · `PUT /shop/profile` | Signed in · owner |
 | `POST /shop/device` | Signed in; gives the device its number for bill numbers |
 | `GET /products` | Signed in; `purchasePrice` only for the owner |

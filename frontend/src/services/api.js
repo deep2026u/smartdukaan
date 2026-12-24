@@ -40,6 +40,9 @@ export const authApi = {
   forgotPassword: (payload) => api.post('/auth/forgot-password', payload),
   resetPassword: (payload) => api.post('/auth/reset-password', payload),
   me: () => api.get('/auth/me'),
+  recovery: () => api.get('/auth/recovery-email'),
+  askRecoveryEmail: (payload) => api.post('/auth/recovery-email', payload),
+  confirmRecoveryEmail: (payload) => api.post('/auth/recovery-email/confirm', payload),
 };
 
 export const shopApi = {

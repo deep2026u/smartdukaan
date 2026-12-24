@@ -7,6 +7,9 @@
       `node -e "console.log(require('crypto').randomBytes(48).toString('hex'))"`
 - [ ] Set `MONGO_URI`, and `CORS_ORIGIN` to the exact web address, for example `https://app.example.com`.
 - [ ] Set `VITE_API_URL` and `VITE_SUPPORT_WHATSAPP` for the web build.
+- [ ] So that owners can reset their own password, add these to the **backend** project in Vercel (Settings → Environment Variables), then redeploy. Never put them in the code:
+      - **Email:** `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM`. For Gmail: `smtp.gmail.com`, `587`, your address, a Google **App password** (needs 2-step verification), and your address again.
+      - **SMS (optional):** `MSG91_AUTH_KEY`, `MSG91_TEMPLATE_ID`, `MSG91_SENDER_ID`. India needs a DLT-approved sender and template; write the code in the template as `##OTP##`.
 - [ ] Use Node 20.19 or newer on the host.
 - [ ] Ask shops to sync all pending bills **before** they update. The old apps delete unsent bills at sign-in.
 
@@ -16,7 +19,7 @@
 2. **Super admin:** run `npm run seed:admin` against the production database, once.
 3. **Missing Udhaar:** run `npm run repair:udhaar` in `backend`. It only lists Udhaar bills that never reached the customer's khata. Check the list, then run `npm run repair:udhaar -- --apply` to add them.
 4. **Web app.**
-5. **Mobile app:** `eas build --profile preview` for an APK, or `--profile production` for the Play Store. The version is now 1.9.0. It prints bills, which needs a new build; an update over the air is not enough. The Play Store also needs a higher `versionCode` for each upload.
+5. **Mobile app:** `eas build --profile preview` for an APK, or `--profile production` for the Play Store. The version is now 1.10.0. It prints bills, which needs a new build; an update over the air is not enough. The Play Store also needs a higher `versionCode` for each upload.
 
 The new backend still accepts mobile app 1.0.0. Mobile app 1.3.0 also works with the old backend: bills, returns, Udhaar, stock, products and staff were tested. The new web app does not, so keep this order.
 
@@ -35,6 +38,7 @@ On the live system, with a test shop:
 - [ ] Sign in as a cashier and check that they see only their own counter, and no profit
 - [ ] Install the APK on a real phone; try the camera scanner and an offline bill
 - [ ] Reset an owner's password from Super Admin
+- [ ] Save a recovery email in Settings, sign out, and reset the password with **Forgot password?**
 - [ ] In Super Admin → Platform Settings, enter the support phone and email and turn on showing them to shops
 - [ ] Run one shop for a few days before inviting others
 
@@ -44,7 +48,7 @@ On the live system, with a test shop:
 
 | Limit | Effect |
 | --- | --- |
-| No SMS provider | Owners cannot reset their own password; support must do it |
+| Reset codes need your own email or SMS account | Until `SMTP_*` or `MSG91_*` is filled in, owners cannot reset their own password; support must do it. With email only, an owner must first save a recovery email in Settings |
 | No payment gateway for plans | Plan payments to SmartDukaan are collected and approved by hand. Razorpay is only for a shop's own customers |
 | Razorpay tested only against a stand-in | Try real keys with a ₹1 bill before a shop relies on it. Mobile app 1.6.0 and older still need the confirm button |
 | Products saved with 12% or 28% GST | These rates ended on 22 September 2025. The app keeps them until you edit the product; ask your accountant for the right rate |

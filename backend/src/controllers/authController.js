@@ -3,7 +3,6 @@ import bcrypt from 'bcryptjs';
 import Shop from '../models/Shop.js';
 import User from '../models/User.js';
 import ActivityLog from '../models/ActivityLog.js';
-import { allowDevOtp } from '../config/env.js';
 import { shopBlockReason, signToken } from '../middleware/auth.js';
 import { createAttemptLimiter } from '../utils/attemptLimiter.js';
 import { getSettings } from '../utils/platformSettings.js';
@@ -12,12 +11,8 @@ import { cleanPhone as toPhone } from '../utils/validation.js';
 
 const WINDOW_MS = 15 * 60 * 1000;
 const failedLogins = createAttemptLimiter({ max: 10, windowMs: WINDOW_MS });
-const otpRequests = createAttemptLimiter({ max: 5, windowMs: WINDOW_MS });
 const registrations = createAttemptLimiter({ max: 10, windowMs: 60 * 60 * 1000 });
-const MAX_OTP_ATTEMPTS = 5;
 const SHOP_ROLES = ['owner', 'cashier'];
-
-const hashOtp = (otp) => crypto.createHash('sha256').update(String(otp)).digest('hex');
 
 export async function registerShop(req, res, next) {
   try {
@@ -221,101 +216,6 @@ export async function getMe(req, res, next) {
     const user = await User.findById(req.user.userId).select('-passwordHash');
     const shop = await loadShopForClient(req.businessId);
     res.json({ user, shop });
-  } catch (err) {
-    next(err);
-  }
-}
-
-/**
- * There is no SMS provider yet, so a real OTP can only reach a developer (ALLOW_DEV_OTP).
- * Everyone else is told who can reset the password instead of waiting for an SMS that
- * will never come. When an SMS provider is added, send `otp` from here.
- */
-export async function forgotPassword(req, res, next) {
-  try {
-    const cleanPhone = toPhone(req.body?.phone);
-    if (!cleanPhone) {
-      return res.status(400).json({ message: 'Enter a valid 10-digit mobile number' });
-    }
-    if (!allowDevOtp()) {
-      return res.status(503).json({
-        code: 'OTP_UNAVAILABLE',
-        message:
-          'SMS OTP is not available yet. Staff: ask your shop owner for a new password. Owners: contact SmartDukaan support.',
-      });
-    }
-    if (otpRequests.isBlocked(cleanPhone)) {
-      return res.status(429).json({ message: 'Too many OTP requests. Please wait 15 minutes.' });
-    }
-    otpRequests.hit(cleanPhone);
-
-    const otp = String(crypto.randomInt(100000, 1000000));
-    const user = await User.findOneAndUpdate(
-      { phone: cleanPhone, role: { $in: SHOP_ROLES } },
-      {
-        $set: {
-          resetOtp: hashOtp(otp),
-          resetOtpExpiresAt: new Date(Date.now() + 10 * 60 * 1000),
-          resetOtpAttempts: 0,
-        },
-      }
-    );
-    if (!user) {
-      return res.status(404).json({ message: 'No account found with this mobile number' });
-    }
-
-    res.json({
-      sent: true,
-      message: 'OTP generated. Enter the 6-digit OTP to set a new password.',
-      devOtp: otp,
-    });
-  } catch (err) {
-    next(err);
-  }
-}
-
-export async function resetPassword(req, res, next) {
-  try {
-    const cleanPhone = toPhone(req.body?.phone);
-    const { otp, newPassword } = req.body || {};
-    if (!cleanPhone || !otp || !newPassword || String(newPassword).length < 6) {
-      return res
-        .status(400)
-        .json({ message: 'Mobile, 6-digit OTP, and 6+ character new password are required' });
-    }
-
-    // The attempt is counted before the OTP is compared, so parallel guesses cannot slip through
-    const user = await User.findOneAndUpdate(
-      {
-        phone: cleanPhone,
-        role: { $in: SHOP_ROLES },
-        resetOtp: { $type: 'string' },
-        resetOtpExpiresAt: { $gt: new Date() },
-        resetOtpAttempts: { $lt: MAX_OTP_ATTEMPTS },
-      },
-      { $inc: { resetOtpAttempts: 1 } },
-      { returnDocument: 'after' }
-    ).select('+resetOtp');
-    if (!user || user.resetOtp !== hashOtp(String(otp).trim())) {
-      return res.status(400).json({ message: 'Invalid or expired OTP. Request a new one.' });
-    }
-
-    user.passwordHash = await bcrypt.hash(String(newPassword), 10);
-    user.tokenVersion = (user.tokenVersion || 0) + 1;
-    user.resetOtp = null;
-    user.resetOtpExpiresAt = null;
-    await user.save();
-
-    await ActivityLog.create({
-      businessId: user.businessId,
-      userId: user._id,
-      userName: user.name,
-      role: user.role,
-      action: 'PASSWORD_RESET',
-      details: 'Password reset via OTP',
-    });
-
-    res.json({ reset: true, message: 'Password updated! Please sign in.' });
   } catch (err) {
     next(err);
   }

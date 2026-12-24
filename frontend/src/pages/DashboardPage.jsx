@@ -34,6 +34,7 @@ import { customerName, formatDateTime, formatDay, formatINR, localDay } from '..
 import { useAutoRefresh } from '../utils/useAutoRefresh';
 import { tr, useLang } from '../utils/i18n';
 import InvoiceModal from '../components/pos/InvoiceModal';
+import { RecoveryReminder } from '../components/common/RecoveryEmail';
 
 function estimateProfit(bills, products) {
   const byId = indexProducts(products);
@@ -250,6 +251,7 @@ export default function DashboardPage() {
 
   return (
     <div className="p-4 sm:p-6 max-w-6xl mx-auto space-y-5">
+      <RecoveryReminder isOwner={isOwner} />
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
         <h1 className="text-xl sm:text-2xl font-extrabold tracking-tight text-slate-900 dark:text-white">
           {tr('Dashboard')}

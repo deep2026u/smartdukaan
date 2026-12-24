@@ -245,7 +245,7 @@ export async function updateUserStatus(req, res, next) {
 
 /**
  * Gives a shop user a new temporary password. It is shown once to the Super Admin and
- * only its hash is stored. This is how owners recover access while there is no SMS OTP.
+ * only its hash is stored. For owners who cannot get a reset code.
  */
 export async function resetUserPassword(req, res, next) {
   try {

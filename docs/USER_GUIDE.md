@@ -128,7 +128,9 @@ Owners can write down money spent, or cash put into the drawer, under **Cash & E
 ## Forgotten password
 
 - **Cashier**: the owner sets a new one under **Staff**.
-- **Owner**: contact SmartDukaan support for a temporary password. Reset by SMS is not available yet.
+- **Owner**: on the sign-in page tap **Forgot password?**, enter your mobile number, and type the 6-digit code you receive with a new password. The code works for 10 minutes. All your devices are then signed out.
+   - The code goes to your **recovery email**. Save it once: **Settings → Plan** in the web app, or **Shop Settings & Plan → Shop** in the mobile app (version 1.10.0 or newer). If SmartDukaan has SMS turned on, it also comes to your mobile.
+   - No recovery email, or no code? Contact SmartDukaan support for a temporary password.
 
 ## Upgrading the plan
 

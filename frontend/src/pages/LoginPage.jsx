@@ -23,6 +23,7 @@ export default function LoginPage() {
   const [gstin, setGstin] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [resetSent, setResetSent] = useState(false);
+  const [sentTo, setSentTo] = useState('');
   const [resetOtp, setResetOtp] = useState('');
   const [devOtpHint, setDevOtpHint] = useState('');
   const [newPassword, setNewPassword] = useState('');
@@ -47,24 +48,31 @@ export default function LoginPage() {
     }
   }
 
+  async function sendCode() {
+    try {
+      const { data } = await authApi.forgotPassword({ phone });
+      const to = (data.sentTo || []).join(', ');
+      setResetSent(true);
+      setSentTo(to);
+      setDevOtpHint(data.devOtp || '');
+      dispatch(showToast({ message: to ? tr('Code sent to {0}', to) : tr('OTP sent'), type: 'success' }));
+    } catch (err) {
+      dispatch(
+        showToast({ message: tr(err.response?.data?.message || 'Could not send the OTP'), type: 'error' })
+      );
+    }
+  }
+
+  async function sendAgain() {
+    if (busy) return;
+    setBusy(true);
+    await sendCode();
+    setBusy(false);
+  }
+
   async function submit() {
     if (mode === 'forgot') {
-      if (!resetSent) {
-        try {
-          const { data } = await authApi.forgotPassword({ phone });
-          setResetSent(true);
-          setDevOtpHint(data?.devOtp || '');
-          dispatch(showToast({ message: data?.message || tr('OTP sent'), type: 'success' }));
-        } catch (err) {
-          dispatch(
-            showToast({
-              message: err.response?.data?.message || tr('Could not send the OTP'),
-              type: 'error',
-            })
-          );
-        }
-        return;
-      }
+      if (!resetSent) return sendCode();
 
       try {
         const { data } = await authApi.resetPassword({
@@ -78,11 +86,11 @@ export default function LoginPage() {
         setNewPassword('');
         setPassword('');
         setMode('login');
-        dispatch(showToast({ message: data?.message || tr('Password changed'), type: 'success' }));
+        dispatch(showToast({ message: tr(data?.message || 'Password changed'), type: 'success' }));
       } catch (err) {
         dispatch(
           showToast({
-            message: err.response?.data?.message || tr('Wrong OTP or password'),
+            message: tr(err.response?.data?.message || 'Wrong OTP or password'),
             type: 'error',
           })
         );
@@ -278,6 +286,7 @@ export default function LoginPage() {
                   <input
                     type="tel"
                     value={phone}
+                    disabled={resetSent}
                     onChange={(e) => setPhone(e.target.value)}
                     className="w-full rounded-xl border border-slate-200 bg-slate-50 py-2.5 pl-10 pr-4 text-sm font-medium focus:border-teal-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800"
                     placeholder={tr('10-digit mobile number')}
@@ -286,6 +295,13 @@ export default function LoginPage() {
               </div>
               {resetSent && (
                 <div className="space-y-3">
+                  {sentTo && (
+                    <p className="rounded-xl bg-emerald-50 p-3 text-xs font-medium text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300">
+                      {tr('Code sent to {0}', sentTo)} {tr('(works for 10 minutes)')}
+                      <br />
+                      {tr('Not there? Look in the spam folder too.')}
+                    </p>
+                  )}
                   {devOtpHint && (
                     <p className="rounded-xl bg-emerald-50 p-3 text-xs font-medium text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300">
                       {tr('Dev OTP:')}{' '}<strong className="font-mono">{devOtpHint}</strong>{' '}{tr('(works for 10 minutes)')}
@@ -297,6 +313,8 @@ export default function LoginPage() {
                     </label>
                     <input
                       type="text"
+                      inputMode="numeric"
+                      autoComplete="one-time-code"
                       required
                       maxLength={6}
                       value={resetOtp}
@@ -326,8 +344,18 @@ export default function LoginPage() {
                 disabled={busy}
                 className="w-full rounded-xl bg-teal-600 py-3 text-sm font-bold text-white shadow-sm hover:bg-teal-700 transition"
               >
-                {resetSent ? tr('Save new password') : tr('Send OTP')}
+                {busy ? tr('Please wait...') : resetSent ? tr('Save new password') : tr('Send OTP')}
               </button>
+              {resetSent && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={sendAgain}
+                  className="w-full text-center text-xs font-semibold text-teal-600 hover:underline disabled:opacity-60"
+                >
+                  {tr('Send a new code')}
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => {

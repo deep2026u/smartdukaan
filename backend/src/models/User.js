@@ -38,6 +38,13 @@ const userSchema = new mongoose.Schema(
     resetOtp: { type: String, default: null, select: false },
     resetOtpExpiresAt: { type: Date, default: null, select: false },
     resetOtpAttempts: { type: Number, default: 0, select: false },
+    // Confirmed with a code. Not unique: one owner may run two shops. `email` is for the super admin's sign-in
+    recoveryEmail: { type: String, select: false },
+    emailCheck: {
+      type: { _id: false, email: String, code: String, expiresAt: Date, attempts: Number },
+      select: false,
+    },
+    codesSentAt: { type: [Date], default: undefined, select: false },
   },
   { timestamps: true }
 );

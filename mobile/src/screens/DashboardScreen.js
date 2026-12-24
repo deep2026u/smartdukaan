@@ -23,6 +23,7 @@ import {
 import BillSheet from '../components/BillSheet';
 import Sheet from '../components/Sheet';
 import { Button, Chips, Field } from '../components/ui';
+import { RecoveryReminder } from '../components/RecoveryEmail';
 import { useAppStore } from '../store/useAppStore';
 import { counterOf, isOwnerUser, paymentsAtCounter, udhaarCustomerIds } from '../utils/access';
 import {
@@ -254,6 +255,8 @@ export default function DashboardScreen() {
             </Text>
           </View>
         </View>
+
+        <RecoveryReminder isOwner={isOwner} />
 
         <Chips options={PERIODS} value={period} onChange={setPeriod} scroll />
 

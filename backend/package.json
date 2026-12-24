@@ -7,7 +7,7 @@
   "scripts": {
     "dev": "node --watch src/server.js",
     "start": "node src/server.js",
-    "test": "node --test tests/api.test.js tests/razorpay.test.js",
+    "test": "node --test tests/api.test.js tests/razorpay.test.js tests/recovery.test.js",
     "seed:admin": "node src/scripts/seedSuperAdmin.js",
     "repair:udhaar": "node src/scripts/repairUdhaar.js"
   },
@@ -19,6 +19,7 @@
     "helmet": "^8.0.0",
     "jsonwebtoken": "^9.0.2",
     "mongoose": "^9.13.6",
+    "nodemailer": "^11.1.0",
     "socket.io": "^4.8.1"
   },
   "engines": {

@@ -1,3 +1,5 @@
+import { HttpError } from '../utils/validation.js';
+
 export function notFoundHandler(_req, res) {
   res.status(404).json({ message: 'Not found' });
 }
@@ -21,7 +23,8 @@ export function errorHandler(err, req, res, _next) {
     message = 'Request is too large';
   }
 
-  if (status >= 500) {
+  // An HttpError was written for the user; anything else may hold internal details
+  if (status >= 500 && !(err instanceof HttpError)) {
     console.error(err);
     message = 'Something went wrong on the server. Please try again.';
   }
