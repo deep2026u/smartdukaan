@@ -20,13 +20,14 @@ If the platform requires approval, you can sign in once your shop is approved.
 2. Tap **Take Payment** and choose how the customer paid. The name and mobile number are optional, except for Udhaar:
    - **Cash**: enter the amount received to see the change.
    - **UPI QR**: show the QR, then confirm once the money has actually arrived. The app cannot check your bank for you. If the owner has turned on Razorpay, the bill finishes by itself; see below.
-   - **Card** or **Cash + UPI** (part cash, part UPI): web app only.
+   - **Card**: charge it on your card machine first. **Cash + UPI**: enter the cash part; the rest is paid by UPI.
+   - In the mobile app, Card, Cash + UPI, item discounts and Hold need version 1.9.0 or newer.
    - **Udhaar**: adds the amount to the customer's khata. The name and a 10-digit mobile number are required. If the customer pays a part now, enter it under **Paying now**; only the rest goes on Udhaar.
 3. Print the bill, or send it on WhatsApp. **Settings → Printer** (web app) shows which printer to buy, how to connect it, and prints a test bill. **Settings → Shop & UPI** shows how to set the payment QR.
 
-Totals are rounded to whole rupees. You can turn this off in the web app's settings.
+Totals are rounded to whole rupees. You can turn this off in the settings.
 
-**Hold** (web app) parks a bill so you can serve someone else.
+**Hold** parks a bill so you can serve someone else. Continue it from **Held**, or **Held Bills** in the mobile app. Held bills stay on the device where they were made.
 
 ### Bills that finish by themselves after a UPI payment
 
@@ -38,7 +39,7 @@ This is optional. The owner turns it on in the web app; it then works in the web
 4. In the SmartDukaan web app, open **Settings → Shop & UPI**, enter the Key ID and Key Secret, and tap **Turn on**. Never send the secret to anyone.
 5. Make a ₹1 bill, choose **UPI QR** and pay it. The bill should save itself and open the receipt.
 
-- It also works for **Cash + UPI** (web app) and for a part paid by UPI on an Udhaar bill.
+- It also works for **Cash + UPI** and for a part paid by UPI on an Udhaar bill.
 - Without internet, or if Razorpay does not answer, your own UPI QR and the confirm button are shown instead.
 - Only the QR on the bill is confirmed. Money sent to your own UPI ID or QR stand is not.
 - If money comes but no bill is made, it is listed in **Settings → Shop & UPI** (web app) for the owner.
@@ -131,7 +132,7 @@ Owners can write down money spent, or cash put into the drawer, under **Cash & E
 
 ## Upgrading the plan
 
-Open **Settings → Plan**. It shows your plan, the day it ends, and the plans you can buy with today's monthly and yearly prices.
+Open **Settings → Plan** in the web app, or **Shop Settings & Plan → My Plan** in the mobile app. It shows your plan, the day it ends, and the plans you can buy with today's monthly and yearly prices.
 
 Choosing a plan sends a request for that price. It becomes active when SmartDukaan confirms your payment. If the price changes later, your open request keeps the price you chose.
 

@@ -139,6 +139,7 @@ export default function BillSheet({ bill: opened, onClose }) {
           </View>
         ))}
       </View>
+      {bill.itemDiscountTotal > 0 && <Line label="Item discounts" value={`-${formatINR(bill.itemDiscountTotal)}`} />}
       {bill.billDiscountAmount > 0 && <Line label="Discount" value={`-${formatINR(bill.billDiscountAmount)}`} />}
       {bill.gstTotal > 0 && <Line label="GST" value={formatINR(bill.gstTotal)} />}
       {Number(bill.roundOff) ? <Line label="Round off" value={formatINR(bill.roundOff)} /> : null}

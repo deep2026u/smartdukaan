@@ -2,7 +2,7 @@
   "expo": {
     "name": "SmartDukaan",
     "slug": "smartdukaan",
-    "version": "1.8.0",
+    "version": "1.9.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
@@ -12,7 +12,7 @@
     },
     "android": {
       "package": "com.smartdukaan.pos",
-      "versionCode": 10,
+      "versionCode": 11,
       "permissions": [
         "android.permission.CAMERA"
       ],

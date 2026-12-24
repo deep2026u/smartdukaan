@@ -16,7 +16,7 @@
 2. **Super admin:** run `npm run seed:admin` against the production database, once.
 3. **Missing Udhaar:** run `npm run repair:udhaar` in `backend`. It only lists Udhaar bills that never reached the customer's khata. Check the list, then run `npm run repair:udhaar -- --apply` to add them.
 4. **Web app.**
-5. **Mobile app:** `eas build --profile preview` for an APK, or `--profile production` for the Play Store. The version is now 1.7.0. It prints bills, which needs a new build; an update over the air is not enough. The Play Store also needs a higher `versionCode` for each upload.
+5. **Mobile app:** `eas build --profile preview` for an APK, or `--profile production` for the Play Store. The version is now 1.9.0. It prints bills, which needs a new build; an update over the air is not enough. The Play Store also needs a higher `versionCode` for each upload.
 
 The new backend still accepts mobile app 1.0.0. Mobile app 1.3.0 also works with the old backend: bills, returns, Udhaar, stock, products and staff were tested. The new web app does not, so keep this order.
 
@@ -57,7 +57,7 @@ On the live system, with a test shop:
 - Mobile app 1.3.0 and older do not say in advance that a plan has ended. The server still refuses the bills, and they stay on the phone until the shop renews.
 - Sign-in rate limits are kept in memory, so on Vercel each instance counts separately.
 - Vercel does not support the live-update socket. The apps do not need it.
-- On mobile, shop details and the UPI ID can only be viewed; edit them in the web app.
+- In the mobile app, the owner can change shop details, the UPI ID, GST and bill settings, and choose a plan (from 1.9.0). Razorpay, cashier permissions and backup are in the web app only. In 1.8.0 the Shop Settings & Plan page does not open; install 1.9.0.
 - A device that has never been online with the new version has no device number yet. Until it gets one, it uses the older bill numbers, which two offline computers on one counter could repeat.
 
 ## Look after it

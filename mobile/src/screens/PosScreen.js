@@ -11,6 +11,8 @@ import {
 } from 'react-native';
 import Text from '../components/Text';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import HeldBillsSheet from '../components/HeldBillsSheet';
+import ItemDiscount from '../components/ItemDiscount';
 import QtyInput from '../components/QtyInput';
 import { PaidOtherAmount, RazorpayQr, sameAmount } from '../components/RazorpayQr';
 import ScannerModal from '../components/ScannerModal';
@@ -32,6 +34,7 @@ import {
   MessageCircle,
   Printer,
   ShoppingBag,
+  Clock,
 } from 'lucide-react-native';
 import { mobileApi } from '../services/api';
 import { useRazorpayQr } from '../services/razorpayQr';
@@ -55,12 +58,12 @@ const QR_WAIT_MS = 700; // items can still be changed under the QR, so wait unti
 const BLANK = { id: 'blank' }; // fills the second column when the last row has one product
 
 const PLAN_NOTICE = {
-  soon: (shop) => `Your plan ends on ${formatPlanDate(shop.planAccess.endsAt)}. Renew it in the web app.`,
+  soon: (shop) => `Your plan ends on ${formatPlanDate(shop.planAccess.endsAt)}. The owner can renew it in Shop Settings & Plan.`,
   grace: (shop) =>
-    `Your plan has ended. New bills stop on ${formatPlanDate(shop.planAccess.stopsAt)}. Renew it in the web app.`,
+    `Your plan has ended. New bills stop on ${formatPlanDate(shop.planAccess.stopsAt)}. The owner can renew it in Shop Settings & Plan.`,
   ended: (_shop, isOwner) =>
     isOwner
-      ? 'Your plan has ended, so new bills are stopped. Choose a plan in the web app under Settings, Plan. Your data is safe.'
+      ? 'Your plan has ended, so new bills are stopped. Choose a plan in Shop Settings & Plan. Your data is safe.'
       : 'The shop plan has ended, so new bills are stopped. Please tell the owner.',
 };
 
@@ -101,7 +104,10 @@ export default function PosScreen() {
   const [manualUnit, setManualUnit] = useState('g');
 
   const [cartOpen, setCartOpen] = useState(false);
-  const [payMode, setPayMode] = useState('cash'); // 'cash' | 'upi' | 'udhaar'
+  const [payMode, setPayMode] = useState('cash'); // 'cash' | 'upi' | 'card' | 'split' | 'udhaar'
+  const [splitCash, setSplitCash] = useState(''); // the cash part of Cash + UPI
+  const [heldBills, setHeldBills] = useState([]);
+  const [heldOpen, setHeldOpen] = useState(false);
   const [cashTendered, setCashTendered] = useState('');
   const [upiConfirmed, setUpiConfirmed] = useState(false);
   const [paidNow, setPaidNow] = useState(''); // part paid at once on an Udhaar bill
@@ -159,22 +165,47 @@ export default function PosScreen() {
   );
   const paidNowNum = Math.max(0, round2(toNumber(paidNow) || 0));
   const restOnUdhaar = Math.max(0, round2(totals.grandTotal - paidNowNum));
-  const upiAmount = payMode === 'udhaar' ? paidNowNum : totals.grandTotal;
+  const splitCashNum = Math.max(0, round2(toNumber(splitCash) || 0));
+  const splitUpi = Math.max(0, round2(totals.grandTotal - splitCashNum));
+  const splitReady = splitCashNum > 0 && splitUpi > 0;
+  const upiAmount = payMode === 'udhaar' ? paidNowNum : payMode === 'split' ? splitUpi : totals.grandTotal;
 
   // Razorpay tells us by itself when the money came, if the owner turned it on in the web app
   const usesRazorpay = Boolean(shop?.razorpayOn) && canBill;
   const upiNeeded =
     payMode === 'upi'
       ? totals.grandTotal
-      : payMode === 'udhaar' && paidNowBy === 'upi' && restOnUdhaar > 0
-        ? paidNowNum
-        : 0;
-  const razorpay = useRazorpayQr({ active: cartOpen && usesRazorpay, saved: upiQr, onSaved: setUpiQr });
+      : payMode === 'split' && splitReady
+        ? splitUpi
+        : payMode === 'udhaar' && paidNowBy === 'upi' && restOnUdhaar > 0
+          ? paidNowNum
+          : 0;
+  const razorpay = useRazorpayQr({
+    active: cartOpen && usesRazorpay,
+    saved: upiQr,
+    // The cash part comes back with the QR after a restart or a hold
+    onSaved: (qr) => setUpiQr(qr?.mode === 'split' ? { ...qr, cash: splitCashNum } : qr),
+  });
   const { view: qrView, show: showQr, reset: resetQr } = razorpay;
   const autoQr = usesRazorpay && !razorpay.failed && upiNeeded >= 1;
   const qrPaid = qrView?.status === 'paid' && !qrView.used;
   const qrMatches = qrPaid && sameAmount(qrView.amount, upiNeeded);
   const paidOther = qrPaid && !qrMatches && totals.items.length > 0;
+
+  /** Everything of a saved bill except its items. */
+  function openDetails(saved) {
+    setDiscount(saved.discount || '');
+    setDiscountType(saved.discountType || 'flat');
+    setCustName(saved.custName || '');
+    setCustPhone(saved.custPhone || '');
+    // The customer may have paid this QR while the bill was away
+    const qr = saved.upiQr || null;
+    setUpiQr(qr);
+    setPayMode(qr?.mode || 'cash');
+    setPaidNow(qr?.mode === 'udhaar' ? String(qr.amount) : '');
+    setPaidNowBy(qr?.mode === 'udhaar' ? 'upi' : 'cash');
+    setSplitCash(qr?.mode === 'split' ? String(qr.cash ?? '') : '');
+  }
 
   // The bill being made survives the app being closed, for a day and only for the same person
   const cartKey = `sd_mob_cart:${user?.id || user?._id || ''}`;
@@ -186,19 +217,7 @@ export default function PosScreen() {
         if (!current || !saved || Date.now() - saved.at > 24 * 60 * 60 * 1000) return;
         // Something tapped before this was read goes after the saved items
         setCart((now) => [...saved.cart, ...now]);
-        setDiscount(saved.discount || '');
-        setDiscountType(saved.discountType || 'flat');
-        setCustName(saved.custName || '');
-        setCustPhone(saved.custPhone || '');
-        if (saved.upiQr) {
-          // The customer may have paid while the app was closed
-          setUpiQr(saved.upiQr);
-          setPayMode(saved.upiQr.mode);
-          if (saved.upiQr.mode === 'udhaar') {
-            setPaidNow(String(saved.upiQr.amount));
-            setPaidNowBy('upi');
-          }
-        }
+        openDetails(saved);
       })
       .catch(() => {})
       .finally(() => current && setCartLoaded(true));
@@ -213,6 +232,87 @@ export default function PosScreen() {
       : AsyncStorage.removeItem(cartKey);
     save.catch(() => {});
   }, [cartLoaded, cartKey, cart, discount, discountType, custName, custPhone, upiQr]);
+
+  // Bills kept aside stay on this phone, separately for each person
+  const heldKey = `sd_mob_held:${user?.id || user?._id || ''}`;
+  useEffect(() => {
+    let current = true;
+    AsyncStorage.getItem(heldKey)
+      .then((text) => current && setHeldBills(text ? JSON.parse(text) : []))
+      .catch(() => {});
+    return () => {
+      current = false;
+    };
+  }, [heldKey]);
+
+  const presentBill = () => ({
+    id: `held-${Date.now()}`,
+    at: Date.now(),
+    cart,
+    discount,
+    discountType,
+    custName,
+    custPhone,
+    upiQr,
+    total: totals.grandTotal,
+  });
+
+  /**
+   * Swaps the present bill for `next` (null: an empty one). The bill and the held list are written
+   * together before the screen changes, so closing the app half-way cannot lose either.
+   */
+  async function swapBill(next) {
+    if (saving.current || !cartLoaded) return false;
+    saving.current = true;
+    try {
+      const stored = JSON.parse((await AsyncStorage.getItem(heldKey)) || '[]');
+      const kept = stored.filter((b) => b.id !== next?.id);
+      const list = cart.length ? [presentBill(), ...kept] : kept;
+      await AsyncStorage.multiSet([
+        [heldKey, JSON.stringify(list)],
+        [cartKey, JSON.stringify({ ...(next || { cart: [] }), at: Date.now() })],
+      ]);
+      setHeldBills(list);
+      setCart(next?.cart || []);
+      openDetails(next || {});
+      setUpiConfirmed(false);
+      setCashTendered('');
+      return true;
+    } catch {
+      Alert.alert('Not Done', 'This phone could not save the held bill. Please try again.');
+      return false;
+    } finally {
+      saving.current = false;
+    }
+  }
+
+  async function handleHold() {
+    if (cart.length && (await swapBill(null))) setCartOpen(false);
+  }
+
+  async function handleResume(bill) {
+    if (await swapBill(bill)) setHeldOpen(false);
+  }
+
+  function handleDeleteHeld(bill) {
+    Alert.alert('Delete Held Bill?', 'This held bill will be removed from this phone.', [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Delete',
+        style: 'destructive',
+        onPress: async () => {
+          const list = heldBills.filter((b) => b.id !== bill.id);
+          try {
+            await AsyncStorage.setItem(heldKey, JSON.stringify(list));
+          } catch {
+            return;
+          }
+          setHeldBills(list);
+          if (bill.upiQr) mobileApi.closeQr(bill.upiQr.ref).catch(() => {});
+        },
+      },
+    ]);
+  }
 
   // Nobody should pay the QR of a bill that was emptied. If they just did, the owner sees it in the web app.
   useEffect(() => {
@@ -376,7 +476,12 @@ export default function PosScreen() {
     if (payMode === 'udhaar' && restOnUdhaar <= 0) {
       return ['Nothing Left for Udhaar', 'This pays the whole bill. Choose Cash or UPI instead.'];
     }
-    const needsUpi = payMode === 'upi' || (payMode === 'udhaar' && paidNowNum > 0 && paidNowBy === 'upi');
+    if (payMode === 'split' && !splitReady) {
+      return splitCashNum > 0
+        ? ['All Paid in Cash', 'The cash covers the whole bill. Choose Cash instead.']
+        : ['Enter the Cash Part', 'Type how much is paid in cash. The rest is paid by UPI.'];
+    }
+    const needsUpi = payMode === 'upi' || payMode === 'split' || (payMode === 'udhaar' && paidNowNum > 0 && paidNowBy === 'upi');
     if (needsUpi && !upiConfirmed && !qrMatches) {
       return autoQr
         ? ['Not Paid Yet', 'The bill will finish by itself when the customer pays. If they paid another way, check the money and tap the yellow button.']
@@ -405,6 +510,10 @@ export default function PosScreen() {
         }
       : payMode === 'upi'
         ? { mode: 'upi', status: 'paid', cashAmount: 0, upiAmount: totals.grandTotal }
+        : payMode === 'card'
+          ? { mode: 'card', status: 'paid', cashAmount: 0, upiAmount: 0, cardAmount: totals.grandTotal }
+        : payMode === 'split'
+          ? { mode: 'split', status: 'paid', cashAmount: splitCashNum, upiAmount: splitUpi }
         : {
             mode: 'udhaar',
             status: 'credit',
@@ -474,6 +583,7 @@ export default function PosScreen() {
     setDiscountType('flat');
     setPaidNow('');
     setPaidNowBy('cash');
+    setSplitCash('');
     setPayMode('cash');
     setSearch('');
     setUpiConfirmed(false);
@@ -501,9 +611,11 @@ export default function PosScreen() {
       problem={razorpay.problem}
       busy={razorpay.busy}
       buttonText={
-        payMode === 'udhaar' && !(upiQr && sameAmount(upiQr.amount, upiNeeded))
-          ? `Show the QR for ${formatINR(upiNeeded)}`
-          : ''
+        payMode === 'upi' || (upiQr && sameAmount(upiQr.amount, upiNeeded))
+          ? ''
+          : payMode === 'split'
+            ? `Take ${formatINR(splitCashNum)} in cash, then show the QR for ${formatINR(splitUpi)}`
+            : `Show the QR for ${formatINR(upiNeeded)}`
       }
       onShow={() => showQr(upiNeeded, payMode)}
     />
@@ -545,6 +657,13 @@ export default function PosScreen() {
 
         {planNotice && (
           <Text style={[styles.planNotice, plan === 'ended' && styles.planEnded]}>{planNotice}</Text>
+        )}
+
+        {heldBills.length > 0 && (
+          <TouchableOpacity style={styles.heldBar} onPress={() => setHeldOpen(true)}>
+            <Clock color="#b45309" size={16} />
+            <Text style={styles.heldText}>{`Held Bills (${heldBills.length})`}</Text>
+          </TouchableOpacity>
         )}
 
         <ScrollView
@@ -823,6 +942,7 @@ export default function PosScreen() {
                     {stockProblem(item) ? (
                       <Text style={{ fontSize: 12, fontWeight: '700', color: '#b45309' }}>{stockProblem(item)}</Text>
                     ) : null}
+                    <ItemDiscount item={item} onChange={(n) => changeLine(item.lineId, { itemDiscount: n })} />
                   </View>
                   <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
                     <View style={styles.qtyBox}>
@@ -949,6 +1069,7 @@ export default function PosScreen() {
               </View>
               {[
                 ['Subtotal', totals.subtotal, totals.grandTotal !== totals.subtotal],
+                ['Item discounts', -totals.itemDiscountTotal, totals.itemDiscountTotal > 0],
                 ['Discount', -totals.billDiscountAmount, totals.billDiscountAmount > 0],
                 [totals.gstMode === 'exclusive' ? 'GST added' : 'GST included', totals.gstTotal, totals.gstTotal > 0],
                 ['Round off', totals.roundOff, totals.roundOff !== 0],
@@ -991,10 +1112,12 @@ export default function PosScreen() {
               </View>
 
               {/* Payment Mode */}
-              <View style={[styles.segmentRow, { marginTop: 12 }]}>
+              <View style={[styles.segmentRow, { marginTop: 12, flexWrap: 'wrap' }]}>
                 {[
                   { id: 'cash', label: 'Cash' },
                   { id: 'upi', label: 'UPI QR' },
+                  { id: 'card', label: 'Card' },
+                  { id: 'split', label: 'Cash + UPI' },
                   { id: 'udhaar', label: 'Udhaar' },
                 ].map((m) => (
                   <TouchableOpacity
@@ -1003,7 +1126,7 @@ export default function PosScreen() {
                       setPayMode(m.id);
                       setUpiConfirmed(false);
                     }}
-                    style={[styles.segmentBtn, payMode === m.id && styles.segmentBtnActive]}
+                    style={[styles.segmentBtn, { minWidth: '30%' }, payMode === m.id && styles.segmentBtnActive]}
                   >
                     <Text style={[styles.segmentText, payMode === m.id && { color: '#0f766e' }]}>
                       {m.label}
@@ -1058,7 +1181,35 @@ export default function PosScreen() {
                 </View>
               )}
 
-              {payMode === 'udhaar' && (
+              {!paidOther && payMode === 'card' && (
+                <View style={[styles.payBox, { alignItems: 'center', gap: 4 }]}>
+                  <Text style={{ fontSize: 14, fontWeight: '800', color: '#0f172a' }}>
+                    Take the card on your card machine
+                  </Text>
+                  <Text style={{ fontSize: 13, color: '#475569' }}>
+                    Amount to charge: {formatINR(totals.grandTotal)}
+                  </Text>
+                </View>
+              )}
+
+              {!paidOther && payMode === 'split' && (
+                <View style={styles.payBox}>
+                  <Text style={styles.label}>Paid in cash (₹)</Text>
+                  <TextInput
+                    value={splitCash}
+                    onChangeText={setSplitCash}
+                    keyboardType="numeric"
+                    placeholder="0"
+                    accessibilityLabel="Paid in cash"
+                    style={styles.input}
+                  />
+                  <Text style={{ fontSize: 13, fontWeight: '700', color: '#0f766e' }}>
+                    {formatINR(splitUpi)} to pay by UPI
+                  </Text>
+                </View>
+              )}
+
+              {!paidOther && payMode === 'udhaar' && (
                 <View style={styles.payBox}>
                   <Text style={styles.label}>Paying now (₹), if any</Text>
                   <TextInput
@@ -1085,7 +1236,7 @@ export default function PosScreen() {
                 </View>
               )}
 
-              {!paidOther && (payMode === 'upi' || (payMode === 'udhaar' && paidNowNum > 0 && paidNowBy === 'upi')) && (
+              {!paidOther && (payMode === 'upi' || (payMode === 'split' && splitReady) || (payMode === 'udhaar' && paidNowNum > 0 && paidNowBy === 'upi')) && (
                 <View style={[styles.payBox, { alignItems: 'center' }]}>
                   {usesRazorpay && razorpay.failed && (
                     <View style={{ gap: 6, marginBottom: 12, alignItems: 'center' }}>
@@ -1107,8 +1258,7 @@ export default function PosScreen() {
                     </>
                   ) : (
                     <Text style={{ fontSize: 12, color: '#475569', textAlign: 'center' }}>
-                      No UPI ID is saved for this shop, so no QR can be shown. The owner can add it in the web
-                      app under Shop Settings. If the customer paid on your own QR stand, confirm below.
+                      No UPI ID is saved for this shop, so no QR can be shown. The owner can add it in Shop Settings &amp; Plan. If the customer paid on your own QR stand, confirm below.
                     </Text>
                   )}
                   <TouchableOpacity
@@ -1132,8 +1282,16 @@ export default function PosScreen() {
               )}
             </ScrollView>
 
-            <View style={{ padding: 16, borderTopWidth: 1, borderColor: '#e2e8f0' }}>
+            <View style={styles.finishRow}>
               <Button
+                title="Hold"
+                icon={Clock}
+                color="#b45309"
+                disabled={cart.length === 0 || finishing || razorpay.busy}
+                onPress={handleHold}
+              />
+              <Button
+                style={{ flex: 1 }}
                 title={`Complete Bill • ${formatINR(totals.grandTotal)}`}
                 icon={CheckCircle2}
                 disabled={totals.items.length === 0 || finishing || paidOther}
@@ -1143,6 +1301,14 @@ export default function PosScreen() {
           </KeyboardAvoidingView>
         </SafeAreaView>
       </Modal>
+
+      <HeldBillsSheet
+        visible={heldOpen}
+        bills={heldBills}
+        onClose={() => setHeldOpen(false)}
+        onResume={handleResume}
+        onDelete={handleDeleteHeld}
+      />
 
       <Sheet
         visible={Boolean(completedBill)}
@@ -1221,6 +1387,19 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: '700',
   },
+  heldBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginTop: 10,
+    padding: 10,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#fcd34d',
+    backgroundColor: '#fffbeb',
+  },
+  heldText: { fontSize: 13, fontWeight: '800', color: '#92400e' },
+  finishRow: { flexDirection: 'row', gap: 10, padding: 16, borderTopWidth: 1, borderColor: '#e2e8f0' },
   planEnded: { backgroundColor: '#e11d48', color: '#ffffff' },
   catScroll: { marginTop: 10 },
   catPill: {

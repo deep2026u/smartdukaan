@@ -49,6 +49,7 @@ export const mobileApi = {
   getShopProfile: () => api.get('/shop/profile'),
   updateShopProfile: (payload) => api.put('/shop/profile', payload),
   getSubscription: () => api.get('/subscription'),
+  requestPlan: (payload) => api.post('/subscription/upgrade', payload),
   listProducts: (params) => api.get('/products', { params }),
   saveProduct: (product) =>
     product._id ? api.put(`/products/${product._id}`, product) : api.post('/products', product),
